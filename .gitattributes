@@ -1,0 +1,24 @@
+# Automatically detect text files and normalize their repository representation.
+* text=auto
+
+# Python source files and PEP 561 typing marker must use LF in the working tree.
+*.py text eol=lf
+py.typed text eol=lf
+
+# Project configuration, data, scripts, and CI files.
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+
+# Documentation and dependency lockfiles.
+*.md text eol=lf
+*.lock text eol=lf
+
+# Repository configuration and safe environment template.
+.gitignore text eol=lf
+.env.example text eol=lf
+
+# Keep this file itself consistent.
+.gitattributes text eol=lf
