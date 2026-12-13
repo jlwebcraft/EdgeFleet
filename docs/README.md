@@ -10,7 +10,7 @@ This directory holds EdgeFleet project specifications, architectural documentati
 |------|---------|--------|-------------------|
 | [../README.md](../README.md) | Project overview, SIH26123 context, stack, and status | Present | 1.4 |
 | [../ROADMAP.md](../ROADMAP.md) | Single source of truth for requirements and milestone progress | Present | 1.4 |
-| [decisions/](decisions/) | Architecture Decision Records (ADRs) directory | Directory prepared; ADR process pending | 1.7 |
-| `PRODUCT_SPEC.md` | Product requirements and MVP scope | Planned (not yet created) | 1.5 |
-| `ARCHITECTURE.md` | High-level architecture, trust boundaries, and data flows | Planned (not yet created) | 1.6 |
+| [decisions/](decisions/) | Architecture Decision Records (ADRs) register, [template](decisions/000-template.md), and `ADR-001`–`ADR-014` | Present | 1.7 |
+| [PRODUCT_SPEC.md](PRODUCT_SPEC.md) | Product requirements and MVP scope | Present | 1.5 |
+| [ARCHITECTURE.md](ARCHITECTURE.md) | High-level architecture, trust boundaries, and data flows | Present | 1.6 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |

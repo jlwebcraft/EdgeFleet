@@ -70,9 +70,9 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 - [x] 1.2 Identify and load the installed **`gravitas`** Antigravity skill. Read its actual `SKILL.md` and any required references/agent instructions; do not assume a particular Gravitas distribution or invent its workflow. If it is missing or cannot be loaded, report that clearly and stop before repository mutations.
 - [x] 1.3 Establish the project conventions required by Gravitas: read-before-write, task scope, implementation plan proportional to risk, verification evidence, and honest reporting of incomplete checks.
 - [x] 1.4 Add the initial repository documentation: `README.md`, this `ROADMAP.md`, and `docs/` structure.
-- [ ] 1.5 Write the product requirements and MVP scope in `docs/PRODUCT_SPEC.md`.
-- [ ] 1.6 Document the high-level architecture, trust boundaries, data flows, and decentralized-vs-observability separation in `docs/ARCHITECTURE.md`.
-- [ ] 1.7 Create an ADR process and record key decisions, including simulation model, grid/coordinate conventions, time model, P2P transport selection, message serialization, task-allocation strategy, and benchmark methodology.
+- [x] 1.5 Write the product requirements and MVP scope in `docs/PRODUCT_SPEC.md`.
+- [x] 1.6 Document the high-level architecture, trust boundaries, data flows, and decentralized-vs-observability separation in `docs/ARCHITECTURE.md`.
+- [x] 1.7 Create an ADR process and record key decisions, including simulation model, grid/coordinate conventions, time model, P2P transport selection, message serialization, task-allocation strategy, and benchmark methodology.
 - [ ] 1.8 Set up Python project configuration, dependency pinning/constraints, formatting, linting, type checking, and test configuration.
 - [ ] 1.9 Add `.gitignore`, environment-variable examples, and safe configuration handling. Do not commit secrets or local environment files.
 - [ ] 1.10 Add a minimal CI workflow to install dependencies and run the agreed quality/test commands.
