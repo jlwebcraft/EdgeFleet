@@ -13,4 +13,5 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [decisions/](decisions/) | Architecture Decision Records (ADRs) register, [template](decisions/000-template.md), and `ADR-001`–`ADR-014` | Present | 1.7 |
 | [PRODUCT_SPEC.md](PRODUCT_SPEC.md) | Product requirements and MVP scope | Present | 1.5 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | High-level architecture, trust boundaries, and data flows | Present | 1.6 |
+| [SETUP_VERIFICATION.md](SETUP_VERIFICATION.md) | Clean-clone setup verification log and command results | Present | 1.11 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |

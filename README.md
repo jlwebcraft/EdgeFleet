@@ -125,10 +125,13 @@ EdgeFleet uses [edgefleet.config](src/edgefleet/config.py) (`EdgeFleetSettings` 
 
 ### Verification Commands
 
-- **Formatting check:** `ruff format --check .`
-- **Linting:** `ruff check .`
-- **Type checking:** `mypy src tests`
-- **Tests (all packaging & config tests):** `pytest -ra`
+Run all quality checks using the isolated `.venv` Python interpreter so globally installed tools are never invoked accidentally:
+
+- **Formatting check:** `.\.venv\Scripts\python.exe -m ruff format --check .`
+- **Linting:** `.\.venv\Scripts\python.exe -m ruff check .`
+- **Type checking:** `.\.venv\Scripts\python.exe -m mypy src tests`
+- **Tests (all packaging & config tests):** `.\.venv\Scripts\python.exe -m pytest -ra`
+- **Dependency integrity:** `.\.venv\Scripts\python.exe -m pip check`
 
 ### Continuous Integration
 
@@ -137,7 +140,7 @@ EdgeFleet uses [EdgeFleet CI](.github/workflows/ci.yml) on GitHub Actions to ver
 - **Matrix:** `ubuntu-latest` and `windows-latest` across Python `3.11`, `3.12`, and `3.13` (`fail-fast: false`).
 - **Checks:** Installs pinned dependencies from `requirements.lock`, installs `edgefleet` (`--no-deps -e .`), verifies `pip check`, and runs `ruff format --check .`, `ruff check .`, `mypy src tests`, and `pytest -ra`.
 
-> **Note:** Only packaging and configuration foundation checks exist at this stage; clean-clone setup verification (`1.11`) remains pending in [ROADMAP.md](ROADMAP.md).
+> **Note:** Only packaging and configuration foundation checks exist at this stage. The verified Phase 1 clean-clone setup record is documented in [docs/SETUP_VERIFICATION.md](docs/SETUP_VERIFICATION.md).
 
 ---
 

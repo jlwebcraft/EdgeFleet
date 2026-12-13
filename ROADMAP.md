@@ -76,7 +76,7 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 - [x] 1.8 Set up Python project configuration, dependency pinning/constraints, formatting, linting, type checking, and test configuration.
 - [x] 1.9 Add `.gitignore`, environment-variable examples, and safe configuration handling. Do not commit secrets or local environment files.
 - [x] 1.10 Add a minimal CI workflow to install dependencies and run the agreed quality/test commands.
-- [ ] 1.11 Verify a clean setup from the documented instructions and record the exact commands/results.
+- [x] 1.11 Verify a clean setup from the documented instructions and record the exact commands/results.
 
 **Exit criteria:** A new contributor can understand the product, install the Python project, run its checks, and identify the architectural boundaries. Gravitas use is confirmed from the installed skill itself.
 
