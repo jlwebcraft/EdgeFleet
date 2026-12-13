@@ -93,6 +93,54 @@ EdgeFleet separates **decentralized robot coordination** from **observability an
 
 ---
 
+## Python Development Setup & Quality Checks
+
+EdgeFleet uses `pyproject.toml` as the canonical Python (`>=3.11,<3.14`) project configuration and `requirements.lock` (generated via `pip-compile`) for exact reproducible dependency locking.
+
+### Environment Setup (Windows PowerShell)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --upgrade pip
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+.\.venv\Scripts\python.exe -m pip install --no-deps -e .
+```
+
+To regenerate `requirements.lock` after updating `pyproject.toml` (requires `pip-tools` in the active environment):
+
+```powershell
+pip-compile --extra=dev --output-file=requirements.lock pyproject.toml
+```
+
+### Configuration & Environment Variables
+
+EdgeFleet uses [edgefleet.config](src/edgefleet/config.py) (`EdgeFleetSettings` + `load_settings()`) backed by Pydantic v2 validation (`frozen=True`, `extra="forbid"`, `hide_input_in_errors=True`):
+
+- **`.env.example`** (safe to commit): Documents non-secret local defaults. Copy it to `.env` for local overrides (`Copy-Item .env.example .env`).
+- **`.env`** (local-only, gitignored via `.gitignore`): Optional `KEY=VALUE` file loaded by `load_settings()`; explicit process environment variables always take precedence over `.env`. Never commit `.env` or real credentials—supply production secrets through a secure runtime environment or secret manager.
+- **Currently supported variables:**
+  - `EDGEFLEET_ENV` (default: `development`; allowed: `development`, `test`, `staging`, `production`)
+  - `EDGEFLEET_LOG_LEVEL` (default: `INFO`; allowed: `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`)
+- Additional settings for future components (API, MQTT, PostgreSQL, QUIC) will be introduced in their respective milestones.
+
+### Verification Commands
+
+- **Formatting check:** `ruff format --check .`
+- **Linting:** `ruff check .`
+- **Type checking:** `mypy src tests`
+- **Tests (all packaging & config tests):** `pytest -ra`
+
+### Continuous Integration
+
+EdgeFleet uses [EdgeFleet CI](.github/workflows/ci.yml) on GitHub Actions to verify that every push to `main` and pull request targeting `main` (plus manual `workflow_dispatch` runs) preserves dependency reproducibility and passes all quality gates across the supported compatibility matrix before merge:
+
+- **Matrix:** `ubuntu-latest` and `windows-latest` across Python `3.11`, `3.12`, and `3.13` (`fail-fast: false`).
+- **Checks:** Installs pinned dependencies from `requirements.lock`, installs `edgefleet` (`--no-deps -e .`), verifies `pip check`, and runs `ruff format --check .`, `ruff check .`, `mypy src tests`, and `pytest -ra`.
+
+> **Note:** Only packaging and configuration foundation checks exist at this stage; clean-clone setup verification (`1.11`) remains pending in [ROADMAP.md](ROADMAP.md).
+
+---
+
 ## Development Process & Roadmap
 
 This repository follows a strict, milestone-based engineering process governed by [ROADMAP.md](ROADMAP.md):
