@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "map_id": "demo-warehouse-5x4",
+  "width": 5,
+  "height": 4,
+  "cells": [
+    {"coord": {"x": 0, "y": 0}, "kind": "traversable"},
+    {"coord": {"x": 1, "y": 0}, "kind": "traversable"},
+    {"coord": {"x": 2, "y": 0}, "kind": "traversable"},
+    {"coord": {"x": 3, "y": 0}, "kind": "traversable"},
+    {"coord": {"x": 4, "y": 0}, "kind": "traversable"},
+    {"coord": {"x": 0, "y": 1}, "kind": "traversable"},
+    {"coord": {"x": 1, "y": 1}, "kind": "traversable"},
+    {"coord": {"x": 2, "y": 1}, "kind": "obstacle"},
+    {"coord": {"x": 3, "y": 1}, "kind": "traversable"},
+    {"coord": {"x": 4, "y": 1}, "kind": "traversable"},
+    {"coord": {"x": 0, "y": 2}, "kind": "traversable"},
+    {"coord": {"x": 1, "y": 2}, "kind": "traversable"},
+    {"coord": {"x": 2, "y": 2}, "kind": "obstacle"},
+    {"coord": {"x": 3, "y": 2}, "kind": "traversable"},
+    {"coord": {"x": 4, "y": 2}, "kind": "traversable"},
+    {"coord": {"x": 0, "y": 3}, "kind": "traversable"},
+    {"coord": {"x": 1, "y": 3}, "kind": "traversable"},
+    {"coord": {"x": 2, "y": 3}, "kind": "traversable"},
+    {"coord": {"x": 3, "y": 3}, "kind": "traversable"},
+    {"coord": {"x": 4, "y": 3}, "kind": "traversable"}
+  ],
+  "static_obstacles": [
+    {"obstacle_id": "obs-rack-1", "position": {"x": 2, "y": 1}, "label": "center-rack-north"},
+    {"obstacle_id": "obs-rack-2", "position": {"x": 2, "y": 2}, "label": "center-rack-south"}
+  ],
+  "pickup_stations": [
+    {"station_id": "pickup-nw", "position": {"x": 0, "y": 0}, "station_type": "pickup", "label": "inbound-west"},
+    {"station_id": "pickup-sw", "position": {"x": 0, "y": 3}, "station_type": "pickup", "label": "inbound-south"}
+  ],
+  "drop_off_stations": [
+    {"station_id": "dropoff-ne", "position": {"x": 4, "y": 0}, "station_type": "dropoff", "label": "outbound-north"},
+    {"station_id": "dropoff-se", "position": {"x": 4, "y": 3}, "station_type": "dropoff", "label": "outbound-south"}
+  ]
+}

@@ -82,12 +82,12 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 
 ## 2. Domain model and simulation foundation
 
-- [ ] 2.1 Define typed domain models for warehouse maps, cells, obstacles, stations, robots, robot state, tasks, paths, reservations, messages, and simulation events.
-- [ ] 2.2 Define coordinate conventions, grid indexing, units, robot footprint, movement directions, and simulation tick semantics.
-- [ ] 2.3 Implement warehouse-map loading and validation, including dimensions, traversable cells, static obstacles, pickup stations, and drop-off stations.
-- [ ] 2.4 Implement reproducible warehouse scenario generation with configurable maps and random seeds.
-- [ ] 2.5 Implement the simulation clock, event model, and deterministic step/update loop.
-- [ ] 2.6 Implement robot initialization, pose/state updates, battery state, current task, path, and availability.
+- [x] 2.1 Define typed domain models for warehouse maps, cells, obstacles, stations, robots, robot state, tasks, paths, reservations, messages, and simulation events.
+- [x] 2.2 Define coordinate conventions, grid indexing, units, robot footprint, movement directions, and simulation tick semantics.
+- [x] 2.3 Implement warehouse-map loading and validation, including dimensions, traversable cells, static obstacles, pickup stations, and drop-off stations.
+- [x] 2.4 Implement reproducible warehouse scenario generation with configurable maps and random seeds.
+- [x] 2.5 Implement the simulation clock, event model, and deterministic step/update loop.
+- [x] 2.6 Implement robot initialization, pose/state updates, battery state, current task, path, and availability.
 - [ ] 2.7 Implement task definitions and task lifecycle states (created, assigned, accepted, in progress, completed, failed/cancelled).
 - [ ] 2.8 Implement a basic simulator runner and command-line entry point.
 - [ ] 2.9 Add unit tests for model validation, map loading, simulation stepping, task lifecycle, and deterministic repeatability.

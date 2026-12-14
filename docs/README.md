@@ -14,4 +14,9 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [PRODUCT_SPEC.md](PRODUCT_SPEC.md) | Product requirements and MVP scope | Present | 1.5 |
 | [ARCHITECTURE.md](ARCHITECTURE.md) | High-level architecture, trust boundaries, and data flows | Present | 1.6 |
 | [SETUP_VERIFICATION.md](SETUP_VERIFICATION.md) | Clean-clone setup verification log and command results | Present | 1.11 |
+| [DOMAIN_MODEL.md](DOMAIN_MODEL.md) | Typed domain models, validation invariants, and ADR alignment | Present | 2.1–2.2 |
+| [MAP_FORMAT.md](MAP_FORMAT.md) | Versioned JSON warehouse map format and loader error contract | Present | 2.3 |
+| [SCENARIO_GENERATION.md](SCENARIO_GENERATION.md) | Reproducible warehouse scenario model, config, and seeded generator | Present | 2.4 |
+| [SIMULATION_ENGINE.md](SIMULATION_ENGINE.md) | SimulationClock, event queue, and six-stage execution loop | Present | 2.5 |
+| [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md) | Robot runtime initialization, immutable world snapshot, and atomic updates | Present | 2.6 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |
