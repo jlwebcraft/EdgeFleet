@@ -135,11 +135,12 @@ Run all quality checks using the isolated `.venv` Python interpreter so globally
 
 ### Bootstrap Simulator CLI (Phase 2)
 
-A deterministic Phase 2 bootstrap runner and CLI (`edgefleet` / `python -m edgefleet`) exercise map validation, seeded scenario generation, runtime world initialization, and clock progression without autonomous agent movement or task allocation yet (Phases 3–7). See [docs/RUNNER_CLI.md](docs/RUNNER_CLI.md) for commands, flags, JSON output, and limitations.
+A deterministic Phase 2 bootstrap runner, CLI (`edgefleet` / `python -m edgefleet`), and 2D SVG visualizer exercise map validation, seeded scenario generation, runtime world initialization, clock progression, and state rendering without autonomous agent movement or task allocation yet (Phases 3–7). See [docs/RUNNER_CLI.md](docs/RUNNER_CLI.md) and [docs/VISUALIZATION.md](docs/VISUALIZATION.md) for commands, flags, SVG/JSON output, and limitations.
 
 ```powershell
 .\.venv\Scripts\edgefleet.exe validate-map --map examples/maps/warehouse_5x4.json
 .\.venv\Scripts\edgefleet.exe run --map examples/maps/warehouse_5x4.json --scenario-id demo-warehouse --seed 42 --robots 3 --tasks 4 --ticks 10
+.\.venv\Scripts\edgefleet.exe render --map examples/maps/warehouse_5x4.json --output $env:TEMP\warehouse.svg --scenario-id demo-visual --seed 42 --robots 3 --tasks 4
 ```
 
 ### Continuous Integration

@@ -91,7 +91,7 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 - [x] 2.7 Implement task definitions and task lifecycle states (created, assigned, accepted, in progress, completed, failed/cancelled).
 - [x] 2.8 Implement a basic simulator runner and command-line entry point.
 - [x] 2.9 Add unit tests for model validation, map loading, simulation stepping, task lifecycle, and deterministic repeatability.
-- [ ] 2.10 Add a simple 2D grid visualizer or renderable state export for debugging the simulation.
+- [x] 2.10 Add a simple 2D grid visualizer or renderable state export for debugging the simulation.
 
 **Exit criteria:** A deterministic warehouse scenario can be loaded, several robots and tasks can be created, and simulation state advances correctly with tests covering the core model.
 

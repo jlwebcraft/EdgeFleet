@@ -44,7 +44,10 @@ Validates a map, creates a `ScenarioConfig`, generates a deterministic `Warehous
 ```powershell
 .\.venv\Scripts\edgefleet.exe run --map examples/maps/warehouse_5x4.json --scenario-id demo-warehouse --seed 42 --robots 3 --tasks 4 --ticks 10
 .\.venv\Scripts\python.exe -m edgefleet run --map examples/maps/warehouse_5x4.json --scenario-id demo-warehouse --seed 42 --robots 3 --tasks 4 --ticks 10 --compact
+.\.venv\Scripts\edgefleet.exe render --map examples/maps/warehouse_5x4.json --output $env:TEMP\warehouse.svg --scenario-id demo-visual --seed 42 --robots 3 --tasks 4
 ```
+
+See [VISUALIZATION.md](VISUALIZATION.md) for all `render` flags, SVG structure, and deterministic state export details.
 
 ---
 

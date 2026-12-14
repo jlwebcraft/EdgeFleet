@@ -22,4 +22,5 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md) | Task lifecycle transition table, cross-entity consistency, and Stage 6 events | Present | 2.7 |
 | [RUNNER_CLI.md](RUNNER_CLI.md) | Phase 2 bootstrap scenario runner, CLI flags, JSON schema, and limitations | Present | 2.8 |
 | [TESTING.md](TESTING.md) | Phase 2 test organization, regression coverage, determinism tests, and CI matrix | Present | 2.9 |
+| [VISUALIZATION.md](VISUALIZATION.md) | 2D SVG warehouse visualizer, runtime overlays, and `edgefleet render` CLI | Present | 2.10 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |
