@@ -21,4 +21,5 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md) | Robot runtime initialization, immutable world snapshot, and atomic updates | Present | 2.6 |
 | [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md) | Task lifecycle transition table, cross-entity consistency, and Stage 6 events | Present | 2.7 |
 | [RUNNER_CLI.md](RUNNER_CLI.md) | Phase 2 bootstrap scenario runner, CLI flags, JSON schema, and limitations | Present | 2.8 |
+| [TESTING.md](TESTING.md) | Phase 2 test organization, regression coverage, determinism tests, and CI matrix | Present | 2.9 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |
