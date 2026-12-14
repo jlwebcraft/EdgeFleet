@@ -3,25 +3,92 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Final
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 
-from edgefleet.domain.identifiers import TaskId
+from edgefleet.domain.identifiers import _UNSET, ClaimId, RobotId, TaskId, _UnsetType
+from edgefleet.domain.robot import RobotAvailability
 from edgefleet.domain.task import (
     TaskDefinition,
     TaskLifecycleError,
     TaskState,
+    TaskStatus,
     initialize_task_state,
 )
+from edgefleet.domain.timing import SimulationTick
 from edgefleet.scenarios import WarehouseScenario
+
+_NON_NULLABLE_TASK_CMD_FIELDS: Final[tuple[str, ...]] = (
+    "task_id",
+    "target_status",
+    "at_tick",
+    "ownership_epoch",
+    "robot_availability",
+)
 
 
 class TaskInitializationError(ValueError):
     """Raised when runtime task states cannot be initialized deterministically."""
 
 
-class TaskStateUpdateError(ValueError):
+class TaskStateUpdateError(TaskLifecycleError):
     """Raised when a runtime task transition or cross-entity update fails."""
+
+
+class TaskTransitionCommand(BaseModel):
+    """Typed request describing one explicit task lifecycle transition."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    task_id: TaskId
+    target_status: TaskStatus
+    at_tick: SimulationTick | None = None
+    assigned_robot_id: RobotId | None = None
+    ownership_epoch: StrictInt | None = Field(default=None, ge=0)
+    claim_id: ClaimId | None = None
+    robot_availability: RobotAvailability | None = None
+
+    @model_validator(mode="after")
+    def _reject_explicit_nulls(self) -> TaskTransitionCommand:
+        for field_name in _NON_NULLABLE_TASK_CMD_FIELDS:
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                msg = f"TaskTransitionCommand field '{field_name}' cannot be explicitly None."
+                raise ValueError(msg)
+        return self
+
+    @classmethod
+    def from_args(
+        cls,
+        *,
+        task_id: TaskId,
+        target_status: TaskStatus,
+        at_tick: int | None = None,
+        assigned_robot_id: RobotId | _UnsetType | None = _UNSET,
+        ownership_epoch: int | _UnsetType = _UNSET,
+        claim_id: ClaimId | _UnsetType | None = _UNSET,
+        robot_availability: RobotAvailability | _UnsetType = _UNSET,
+    ) -> TaskTransitionCommand:
+        """Construct a ``TaskTransitionCommand`` preserving ``_UNSET`` optional fields."""
+        payload: dict[str, object] = {
+            "task_id": task_id,
+            "target_status": target_status,
+        }
+        if at_tick is not None:
+            payload["at_tick"] = at_tick
+        if not isinstance(assigned_robot_id, _UnsetType):
+            payload["assigned_robot_id"] = assigned_robot_id
+        if not isinstance(ownership_epoch, _UnsetType):
+            payload["ownership_epoch"] = ownership_epoch
+        if not isinstance(claim_id, _UnsetType):
+            payload["claim_id"] = claim_id
+        if not isinstance(robot_availability, _UnsetType):
+            payload["robot_availability"] = robot_availability
+        try:
+            return cls.model_validate(payload)
+        except ValidationError as exc:
+            msg = f"Invalid TaskTransitionCommand for task '{task_id}': {exc}"
+            raise TaskStateUpdateError(msg) from exc
 
 
 def initialize_tasks(definitions: Sequence[TaskDefinition]) -> tuple[TaskState, ...]:

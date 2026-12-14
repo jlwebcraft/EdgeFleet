@@ -9,16 +9,25 @@ from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from edgefleet.domain.events import EventCategory
 from edgefleet.domain.geometry import MovementDirection
 from edgefleet.domain.identifiers import (
+    _UNSET,
+    ClaimId,
     EventId,
     FrozenJsonField,
     FrozenJsonMap,
     RobotId,
     ScenarioId,
     TaskId,
+    _UnsetType,
 )
 from edgefleet.domain.messaging import MessageEnvelope
-from edgefleet.domain.robot import RobotDefinition, RobotState
-from edgefleet.domain.task import TERMINAL_TASK_STATUSES, TaskDefinition, TaskState, TaskStatus
+from edgefleet.domain.robot import RobotAvailability, RobotDefinition, RobotState
+from edgefleet.domain.task import (
+    TERMINAL_TASK_STATUSES,
+    TaskDefinition,
+    TaskState,
+    TaskStatus,
+    transition_task_state,
+)
 from edgefleet.domain.timing import SimulationTick
 from edgefleet.domain.warehouse import WarehouseMap
 from edgefleet.scenarios import WarehouseScenario
@@ -38,11 +47,26 @@ from edgefleet.simulation.robots import (
     initialize_robots,
     initialize_robots_from_scenario,
 )
-from edgefleet.simulation.tasks import initialize_tasks, initialize_tasks_from_scenario
+from edgefleet.simulation.tasks import (
+    TaskStateUpdateError,
+    TaskTransitionCommand,
+    initialize_tasks,
+    initialize_tasks_from_scenario,
+)
 
 
 class WorldStateError(ValueError):
     """Raised when runtime world lookup, snapshot validation, or atomic updates fail."""
+
+
+class TaskTransitionOutcome(BaseModel):
+    """Immutable outcome of atomically applying one or more task lifecycle transitions."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    snapshot: RuntimeWorldSnapshot
+    updated_tasks: tuple[TaskState, ...]
+    events: tuple[EventDraft, ...]
 
 
 class RuntimeWorldSnapshot(BaseModel):
@@ -319,6 +343,287 @@ class RuntimeWorldSnapshot(BaseModel):
             msg = f"Atomic world snapshot replacement failed validation: {exc}"
             raise WorldStateError(msg) from exc
 
+    def apply_task_transitions(
+        self,
+        commands: Sequence[TaskTransitionCommand],
+        *,
+        default_tick: int | None = None,
+        sim_tick: int | None = None,
+    ) -> TaskTransitionOutcome:
+        """Atomically apply task lifecycle transitions and coupled robot references.
+
+        Validates every command, task transition rule, tick monotonicity, and
+        robot availability/ownership constraint into staged copies before building
+        a replacement ``RuntimeWorldSnapshot``. Any failure leaves ``self`` intact.
+        """
+        try:
+            target_sim_tick = self.sim_tick if sim_tick is None else validate_strict_tick(sim_tick)
+        except ClockError as exc:
+            msg = f"Invalid target sim_tick for task transitions: {exc}"
+            raise WorldStateError(msg) from exc
+
+        if target_sim_tick < self.sim_tick:
+            msg = (
+                f"Target sim_tick={target_sim_tick} cannot precede current "
+                f"sim_tick={self.sim_tick}."
+            )
+            raise WorldStateError(msg)
+
+        staged_tasks: dict[TaskId, TaskState] = {t.task_id: t for t in self.task_states}
+        staged_robots: dict[RobotId, RobotState] = {r.robot_id: r for r in self.robots}
+        seen_task_ids: set[TaskId] = set()
+        updated_tasks: list[TaskState] = []
+        drafts: list[EventDraft] = []
+
+        for cmd in commands:
+            if cmd.task_id in seen_task_ids:
+                msg = f"Duplicate TaskId '{cmd.task_id}' in task transition batch."
+                raise TaskStateUpdateError(msg)
+            seen_task_ids.add(cmd.task_id)
+
+            current_task = staged_tasks.get(cmd.task_id)
+            if current_task is None:
+                msg = f"Unknown TaskId '{cmd.task_id}' in task transition batch."
+                raise TaskStateUpdateError(msg)
+
+            raw_tick = (
+                cmd.at_tick
+                if "at_tick" in cmd.model_fields_set and cmd.at_tick is not None
+                else (default_tick if default_tick is not None else self.sim_tick)
+            )
+            try:
+                tick = validate_strict_tick(raw_tick)
+            except ClockError as exc:
+                msg = f"Invalid transition tick for task '{cmd.task_id}': {exc}"
+                raise TaskStateUpdateError(msg) from exc
+
+            arg_robot: RobotId | _UnsetType | None = (
+                cmd.assigned_robot_id if "assigned_robot_id" in cmd.model_fields_set else _UNSET
+            )
+            arg_epoch: int | _UnsetType = (
+                cmd.ownership_epoch
+                if "ownership_epoch" in cmd.model_fields_set and cmd.ownership_epoch is not None
+                else _UNSET
+            )
+            arg_claim: ClaimId | _UnsetType | None = (
+                cmd.claim_id if "claim_id" in cmd.model_fields_set else _UNSET
+            )
+
+            next_task = transition_task_state(
+                current_task,
+                target_status=cmd.target_status,
+                at_tick=tick,
+                assigned_robot_id=arg_robot,
+                ownership_epoch=arg_epoch,
+                claim_id=arg_claim,
+            )
+
+            override_avail: RobotAvailability | None = (
+                cmd.robot_availability if "robot_availability" in cmd.model_fields_set else None
+            )
+
+            if (
+                current_task.status is TaskStatus.CREATED
+                and next_task.status is TaskStatus.ASSIGNED
+            ):
+                owner_id = next_task.assigned_robot_id
+                assert owner_id is not None
+                owner_robot = staged_robots.get(owner_id)
+                if owner_robot is None:
+                    msg = f"Cannot assign task '{cmd.task_id}' to unknown robot '{owner_id}'."
+                    raise TaskStateUpdateError(msg)
+                for other_robot in staged_robots.values():
+                    if other_robot.current_task_id == cmd.task_id:
+                        msg = (
+                            f"Conflicting assignment: task '{cmd.task_id}' is already held by "
+                            f"robot '{other_robot.robot_id}'."
+                        )
+                        raise TaskStateUpdateError(msg)
+                if owner_robot.current_task_id is not None:
+                    msg = (
+                        f"Robot '{owner_id}' already holds active task "
+                        f"'{owner_robot.current_task_id}'."
+                    )
+                    raise TaskStateUpdateError(msg)
+                if owner_robot.availability is not RobotAvailability.IDLE:
+                    msg = (
+                        f"Robot '{owner_id}' in availability '{owner_robot.availability.value}' "
+                        "must be IDLE to accept explicit task assignment."
+                    )
+                    raise TaskStateUpdateError(msg)
+                if tick < owner_robot.updated_at_tick:
+                    msg = (
+                        f"Task '{cmd.task_id}' transition tick={tick} precedes robot "
+                        f"'{owner_id}' updated_at_tick={owner_robot.updated_at_tick}."
+                    )
+                    raise TaskStateUpdateError(msg)
+
+                next_avail = (
+                    override_avail if override_avail is not None else RobotAvailability.ASSIGNED
+                )
+                try:
+                    staged_robots[owner_id] = owner_robot.with_updates(
+                        availability=next_avail,
+                        current_task_id=cmd.task_id,
+                        state_version=owner_robot.state_version + 1,
+                        updated_at_tick=tick,
+                    )
+                except ValidationError as exc:
+                    msg = f"Invalid coupled robot update for '{owner_id}': {exc}"
+                    raise TaskStateUpdateError(msg) from exc
+
+            elif next_task.status in {TaskStatus.ACCEPTED, TaskStatus.IN_PROGRESS}:
+                owner_id = next_task.assigned_robot_id
+                assert owner_id is not None
+                owner_robot = staged_robots.get(owner_id)
+                if owner_robot is None:
+                    msg = f"Task '{cmd.task_id}' references unknown robot '{owner_id}'."
+                    raise TaskStateUpdateError(msg)
+                if owner_robot.current_task_id != cmd.task_id:
+                    msg = (
+                        f"Robot '{owner_id}' current_task_id='{owner_robot.current_task_id}' "
+                        f"does not match task '{cmd.task_id}'."
+                    )
+                    raise TaskStateUpdateError(msg)
+                if owner_robot.availability in {
+                    RobotAvailability.FAILED,
+                    RobotAvailability.OFFLINE,
+                }:
+                    msg = (
+                        f"Robot '{owner_id}' with availability "
+                        f"'{owner_robot.availability.value}' cannot progress task "
+                        f"'{cmd.task_id}'."
+                    )
+                    raise TaskStateUpdateError(msg)
+                if tick < owner_robot.updated_at_tick:
+                    msg = (
+                        f"Task '{cmd.task_id}' transition tick={tick} precedes robot "
+                        f"'{owner_id}' updated_at_tick={owner_robot.updated_at_tick}."
+                    )
+                    raise TaskStateUpdateError(msg)
+
+                if override_avail is not None:
+                    next_avail = override_avail
+                elif (
+                    next_task.status is TaskStatus.IN_PROGRESS
+                    and owner_robot.availability is RobotAvailability.ASSIGNED
+                ):
+                    next_avail = RobotAvailability.NAVIGATING
+                else:
+                    next_avail = owner_robot.availability
+
+                if next_avail != owner_robot.availability:
+                    try:
+                        staged_robots[owner_id] = owner_robot.with_updates(
+                            availability=next_avail,
+                            state_version=owner_robot.state_version + 1,
+                            updated_at_tick=tick,
+                        )
+                    except ValidationError as exc:
+                        msg = f"Invalid coupled robot update for '{owner_id}': {exc}"
+                        raise TaskStateUpdateError(msg) from exc
+
+            elif next_task.status in TERMINAL_TASK_STATUSES:
+                if current_task.assigned_robot_id is not None:
+                    owner_id = current_task.assigned_robot_id
+                    owner_robot = staged_robots.get(owner_id)
+                    if owner_robot is None:
+                        msg = f"Task '{cmd.task_id}' references unknown robot '{owner_id}'."
+                        raise TaskStateUpdateError(msg)
+                    if owner_robot.current_task_id not in {cmd.task_id, None}:
+                        msg = (
+                            f"Robot '{owner_id}' holds conflicting task "
+                            f"'{owner_robot.current_task_id}' during terminal transition."
+                        )
+                        raise TaskStateUpdateError(msg)
+                    if tick < owner_robot.updated_at_tick:
+                        msg = (
+                            f"Task '{cmd.task_id}' transition tick={tick} precedes robot "
+                            f"'{owner_id}' updated_at_tick={owner_robot.updated_at_tick}."
+                        )
+                        raise TaskStateUpdateError(msg)
+
+                    if override_avail is not None:
+                        next_avail = override_avail
+                    elif owner_robot.availability in {
+                        RobotAvailability.ASSIGNED,
+                        RobotAvailability.NAVIGATING,
+                        RobotAvailability.BLOCKED,
+                    }:
+                        next_avail = RobotAvailability.IDLE
+                    else:
+                        next_avail = owner_robot.availability
+
+                    if (
+                        owner_robot.current_task_id is not None
+                        or next_avail != owner_robot.availability
+                    ):
+                        try:
+                            staged_robots[owner_id] = owner_robot.with_updates(
+                                availability=next_avail,
+                                current_task_id=None,
+                                state_version=owner_robot.state_version + 1,
+                                updated_at_tick=tick,
+                            )
+                        except ValidationError as exc:
+                            msg = f"Invalid coupled robot release for '{owner_id}': {exc}"
+                            raise TaskStateUpdateError(msg) from exc
+                else:
+                    if override_avail is not None:
+                        msg = (
+                            f"Cannot apply robot_availability when cancelling unassigned "
+                            f"task '{cmd.task_id}'."
+                        )
+                        raise TaskStateUpdateError(msg)
+                    for other_robot in staged_robots.values():
+                        if other_robot.current_task_id == cmd.task_id:
+                            msg = (
+                                f"Robot '{other_robot.robot_id}' holds conflicting reference to "
+                                f"unassigned task '{cmd.task_id}'."
+                            )
+                            raise TaskStateUpdateError(msg)
+
+            staged_tasks[cmd.task_id] = next_task
+            updated_tasks.append(next_task)
+            drafts.append(
+                EventDraft(
+                    event_id=EventId(f"evt-task-{tick}-{cmd.task_id}-{next_task.status.value}"),
+                    category=EventCategory.TASK_UPDATED,
+                    entity_id=cmd.task_id.root,
+                    data={
+                        "task_id": cmd.task_id.root,
+                        "from_status": current_task.status.value,
+                        "to_status": next_task.status.value,
+                        "assigned_robot_id": (
+                            next_task.assigned_robot_id.root
+                            if next_task.assigned_robot_id is not None
+                            else None
+                        ),
+                        "ownership_epoch": next_task.ownership_epoch,
+                        "sim_tick": tick,
+                    },
+                )
+            )
+
+        try:
+            next_snapshot = RuntimeWorldSnapshot(
+                scenario_id=self.scenario_id,
+                sim_tick=target_sim_tick,
+                warehouse_map=self.warehouse_map,
+                robots=tuple(staged_robots.values()),
+                task_definitions=self.task_definitions,
+                task_states=tuple(staged_tasks.values()),
+            )
+        except ValidationError as exc:
+            msg = f"Atomic task transition snapshot failed validation: {exc}"
+            raise TaskStateUpdateError(msg) from exc
+
+        return TaskTransitionOutcome(
+            snapshot=next_snapshot,
+            updated_tasks=tuple(updated_tasks),
+            events=tuple(drafts),
+        )
+
     def to_json_state(self) -> FrozenJsonMap:
         """Serialize this runtime snapshot into an immutable JSON-safe mapping."""
         return FrozenJsonMap(
@@ -512,6 +817,67 @@ class RuntimeWorldState:
         )
         self._snapshot = next_snapshot
         return next_snapshot
+
+    def apply_task_transitions(
+        self,
+        commands: Sequence[TaskTransitionCommand],
+        *,
+        at_tick: int | None = None,
+        sim_tick: int | None = None,
+    ) -> TaskTransitionOutcome:
+        """Atomically apply explicit task transitions and update coupled robot states.
+
+        Leaves ``self.snapshot`` completely unchanged if any validation fails.
+        """
+        outcome = self._snapshot.apply_task_transitions(
+            commands,
+            default_tick=at_tick,
+            sim_tick=sim_tick,
+        )
+        self._snapshot = outcome.snapshot
+        return outcome
+
+    def transition_task(
+        self,
+        task_id: TaskId,
+        *,
+        target_status: TaskStatus,
+        at_tick: int | None = None,
+        assigned_robot_id: RobotId | _UnsetType | None = _UNSET,
+        ownership_epoch: int | _UnsetType = _UNSET,
+        claim_id: ClaimId | _UnsetType | None = _UNSET,
+        robot_availability: RobotAvailability | _UnsetType = _UNSET,
+    ) -> TaskTransitionOutcome:
+        """Validate and apply one explicit task lifecycle transition atomically."""
+        cmd = TaskTransitionCommand.from_args(
+            task_id=task_id,
+            target_status=target_status,
+            at_tick=at_tick,
+            assigned_robot_id=assigned_robot_id,
+            ownership_epoch=ownership_epoch,
+            claim_id=claim_id,
+            robot_availability=robot_availability,
+        )
+        return self.apply_task_transitions((cmd,), at_tick=at_tick)
+
+    def assign_task(
+        self,
+        task_id: TaskId,
+        *,
+        robot_id: RobotId,
+        at_tick: int | None = None,
+        ownership_epoch: int | _UnsetType = _UNSET,
+        claim_id: ClaimId | _UnsetType | None = _UNSET,
+    ) -> TaskTransitionOutcome:
+        """Explicitly assign ``task_id`` to caller-specified ``robot_id`` atomically."""
+        return self.transition_task(
+            task_id,
+            target_status=TaskStatus.ASSIGNED,
+            at_tick=at_tick,
+            assigned_robot_id=robot_id,
+            ownership_epoch=ownership_epoch,
+            claim_id=claim_id,
+        )
 
     def validate_and_apply_proposals(
         self,
