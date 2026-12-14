@@ -25,12 +25,18 @@ from edgefleet.simulation import (
     ProposedAction,
     RejectedAction,
     RobotInitializationError,
+    RuntimeWorldSnapshot,
     RuntimeWorldState,
     SimulationEngine,
     SimulationStepError,
     TaskInitializationError,
     WorldSnapshot,
     WorldStateError,
+)
+from edgefleet.visualization import (
+    DEFAULT_CELL_SIZE,
+    VisualizationError,
+    save_warehouse_svg,
 )
 
 
@@ -182,6 +188,27 @@ class MapValidationSummary(BaseModel):
         return json.dumps(self.model_dump(mode="json"), sort_keys=True, indent=indent)
 
 
+class RenderRunResult(BaseModel):
+    """Deterministic summary produced by rendering a map or bootstrap snapshot to SVG."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    status: Literal["rendered"] = "rendered"
+    mode: Literal["static_map", "bootstrap_snapshot"]
+    autonomous_agents_active: Literal[False] = False
+    output_path: str
+    map_id: MapId
+    map_width: StrictInt = Field(ge=1)
+    map_height: StrictInt = Field(ge=1)
+    sim_tick: SimulationTick | None = None
+    robot_count: StrictInt = Field(ge=0)
+    task_count: StrictInt = Field(ge=0)
+
+    def to_canonical_json(self, *, indent: int | None = 2) -> str:
+        """Serialize this render summary into deterministic, sorted-key JSON."""
+        return json.dumps(self.model_dump(mode="json"), sort_keys=True, indent=indent)
+
+
 def validate_map_file(map_path: str | os.PathLike[str]) -> MapValidationSummary:
     """Load and validate a warehouse map file via ``edgefleet.maps.load_map_from_file``."""
     try:
@@ -202,13 +229,10 @@ def validate_map_file(map_path: str | os.PathLike[str]) -> MapValidationSummary:
     )
 
 
-def run_bootstrap_simulation(config: BootstrapRunConfig) -> BootstrapRunResult:
-    """Execute a deterministic Phase 2 bootstrap simulation run without fake autonomy.
-
-    Composes ``load_map_from_file``, ``generate_scenario``, ``RuntimeWorldState``,
-    ``EventScheduleQueue``, and ``SimulationEngine`` using explicitly scoped bootstrap
-    collaborators (`BootstrapEmptyProposalValidator` and `BootstrapEmptyMessageDeliverer`).
-    """
+def _execute_bootstrap_pipeline(
+    config: BootstrapRunConfig,
+) -> tuple[RuntimeWorldSnapshot, SimulationEngine, int, int, int]:
+    """Load map, generate scenario, initialize runtime world, and step engine."""
     try:
         validated_config = BootstrapRunConfig.model_validate(config.model_dump())
     except ValidationError as exc:
@@ -263,7 +287,32 @@ def run_bootstrap_simulation(config: BootstrapRunConfig) -> BootstrapRunResult:
             f"Simulation failed during step {completed_steps}: {exc}"
         ) from exc
 
-    final_snapshot = world.snapshot
+    return (
+        world.snapshot,
+        engine,
+        scenario.generator_version,
+        initial_tick,
+        completed_steps,
+    )
+
+
+def run_bootstrap_simulation(config: BootstrapRunConfig) -> BootstrapRunResult:
+    """Execute a deterministic Phase 2 bootstrap simulation run without fake autonomy.
+
+    Composes ``load_map_from_file``, ``generate_scenario``, ``RuntimeWorldState``,
+    ``EventScheduleQueue``, and ``SimulationEngine`` using explicitly scoped bootstrap
+    collaborators (`BootstrapEmptyProposalValidator` and `BootstrapEmptyMessageDeliverer`).
+    """
+    (
+        final_snapshot,
+        engine,
+        generator_version,
+        initial_tick,
+        completed_steps,
+    ) = _execute_bootstrap_pipeline(config)
+    warehouse_map = final_snapshot.warehouse_map
+    assert final_snapshot.scenario_id is not None
+
     robot_summaries = tuple(
         BootstrapRobotSummary(
             robot_id=robot.robot_id,
@@ -286,9 +335,9 @@ def run_bootstrap_simulation(config: BootstrapRunConfig) -> BootstrapRunResult:
     )
 
     return BootstrapRunResult(
-        scenario_id=scenario.scenario_id,
-        generator_version=scenario.generator_version,
-        seed=scenario.seed,
+        scenario_id=final_snapshot.scenario_id,
+        generator_version=generator_version,
+        seed=config.seed,
         map_id=warehouse_map.map_id,
         map_width=warehouse_map.width,
         map_height=warehouse_map.height,
@@ -297,8 +346,89 @@ def run_bootstrap_simulation(config: BootstrapRunConfig) -> BootstrapRunResult:
         task_count=len(task_summaries),
         tasks=task_summaries,
         initial_tick=initial_tick,
-        requested_ticks=validated_config.ticks,
+        requested_ticks=config.ticks,
         completed_steps=completed_steps,
         final_tick=engine.current_tick,
         emitted_event_count=len(engine.event_history),
+    )
+
+
+def render_warehouse_to_svg(
+    *,
+    map_path: str | os.PathLike[str],
+    output_path: str | os.PathLike[str],
+    scenario_id: str | None = None,
+    seed: int | None = None,
+    robot_count: int | None = None,
+    task_count: int | None = None,
+    ticks: int = 0,
+    allow_station_spawns: bool = True,
+    cell_size: int = DEFAULT_CELL_SIZE,
+    create_parents: bool = True,
+) -> RenderRunResult:
+    """Render a validated warehouse map or bootstrap runtime snapshot to SVG."""
+    scenario_params = (scenario_id, seed, robot_count, task_count)
+    provided_count = sum(value is not None for value in scenario_params)
+    if 0 < provided_count < 4:
+        msg = (
+            "Rendering a runtime scenario requires all four of: "
+            "--scenario-id, --seed, --robots, and --tasks."
+        )
+        raise RunnerConfigurationError(msg)
+
+    snapshot: RuntimeWorldSnapshot | None = None
+    if provided_count == 4:
+        assert scenario_id is not None
+        assert seed is not None
+        assert robot_count is not None
+        assert task_count is not None
+        try:
+            run_cfg = BootstrapRunConfig(
+                map_path=Path(map_path),
+                scenario_id=ScenarioId(scenario_id),
+                seed=seed,
+                robot_count=robot_count,
+                task_count=task_count,
+                ticks=ticks,
+                allow_station_spawns=allow_station_spawns,
+            )
+        except ValidationError as exc:
+            msg = f"Invalid scenario render configuration: {exc}"
+            raise RunnerConfigurationError(msg) from exc
+        snapshot, _engine, _ver, _init_tick, _steps = _execute_bootstrap_pipeline(run_cfg)
+        warehouse_map = snapshot.warehouse_map
+        mode: Literal["static_map", "bootstrap_snapshot"] = "bootstrap_snapshot"
+    else:
+        if ticks != 0 or not allow_station_spawns:
+            msg = (
+                "--ticks and --no-station-spawns require scenario flags "
+                "(--scenario-id, --seed, --robots, --tasks)."
+            )
+            raise RunnerConfigurationError(msg)
+        try:
+            warehouse_map = load_map_from_file(map_path)
+        except MapLoadError as exc:
+            raise RunnerExecutionError(str(exc)) from exc
+        mode = "static_map"
+
+    try:
+        written = save_warehouse_svg(
+            output_path,
+            warehouse_map,
+            snapshot=snapshot,
+            cell_size=cell_size,
+            create_parents=create_parents,
+        )
+    except VisualizationError as exc:
+        raise RunnerExecutionError(str(exc)) from exc
+
+    return RenderRunResult(
+        mode=mode,
+        output_path=written.as_posix(),
+        map_id=warehouse_map.map_id,
+        map_width=warehouse_map.width,
+        map_height=warehouse_map.height,
+        sim_tick=snapshot.sim_tick if snapshot is not None else None,
+        robot_count=len(snapshot.robots) if snapshot is not None else 0,
+        task_count=len(snapshot.task_states) if snapshot is not None else 0,
     )

@@ -15,9 +15,11 @@ from edgefleet.domain.identifiers import ScenarioId
 from edgefleet.runner import (
     BootstrapRunConfig,
     RunnerError,
+    render_warehouse_to_svg,
     run_bootstrap_simulation,
     validate_map_file,
 )
+from edgefleet.visualization import DEFAULT_CELL_SIZE, VisualizationError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,6 +99,66 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Emit single-line compact JSON output instead of pretty-printed JSON.",
     )
+
+    render_parser = subparsers.add_parser(
+        "render",
+        help="Render a warehouse map or deterministic bootstrap runtime snapshot to SVG.",
+    )
+    render_parser.add_argument(
+        "--map", required=True, type=Path, help="Path to warehouse map JSON."
+    )
+    render_parser.add_argument("--output", required=True, type=Path, help="Output SVG file path.")
+    render_parser.add_argument(
+        "--scenario-id",
+        default=None,
+        type=str,
+        help="Optional scenario ID to also initialize and render runtime robots and tasks.",
+    )
+    render_parser.add_argument(
+        "--seed",
+        default=None,
+        type=int,
+        help="Explicit non-negative integer seed (required when --scenario-id is supplied).",
+    )
+    render_parser.add_argument(
+        "--robots",
+        default=None,
+        type=int,
+        help="Number of robots to initialize (required when --scenario-id is supplied).",
+    )
+    render_parser.add_argument(
+        "--tasks",
+        default=None,
+        type=int,
+        help="Number of tasks to generate (required when --scenario-id is supplied).",
+    )
+    render_parser.add_argument(
+        "--ticks",
+        default=0,
+        type=int,
+        help="Bootstrap simulation ticks to advance before rendering (default: 0).",
+    )
+    render_parser.add_argument(
+        "--no-station-spawns",
+        action="store_true",
+        help="Disallow spawning robots on pickup or drop-off station cells.",
+    )
+    render_parser.add_argument(
+        "--cell-size",
+        default=DEFAULT_CELL_SIZE,
+        type=int,
+        help=f"Pixel size of each square grid cell (default: {DEFAULT_CELL_SIZE}).",
+    )
+    render_parser.add_argument(
+        "--no-create-parents",
+        action="store_true",
+        help="Fail instead of creating missing parent directories for --output.",
+    )
+    render_parser.add_argument(
+        "--compact",
+        action="store_true",
+        help="Emit single-line compact JSON output instead of pretty-printed JSON.",
+    )
     return parser
 
 
@@ -140,10 +202,26 @@ def main(
             result = run_bootstrap_simulation(config)
             out.write(f"{result.to_canonical_json(indent=indent)}\n")
             return 0
+
+        if args.command == "render":
+            render_result = render_warehouse_to_svg(
+                map_path=args.map,
+                output_path=args.output,
+                scenario_id=args.scenario_id,
+                seed=args.seed,
+                robot_count=args.robots,
+                task_count=args.tasks,
+                ticks=args.ticks,
+                allow_station_spawns=not args.no_station_spawns,
+                cell_size=args.cell_size,
+                create_parents=not args.no_create_parents,
+            )
+            out.write(f"{render_result.to_canonical_json(indent=indent)}\n")
+            return 0
     except ValidationError as exc:
         err.write(f"Invalid argument value: {_format_validation_error(exc)}\n")
         return 1
-    except RunnerError as exc:
+    except (RunnerError, VisualizationError) as exc:
         err.write(f"Error: {exc}\n")
         return 1
     except Exception as exc:

@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -281,3 +282,92 @@ def test_subprocess_module_and_installed_script_entry_points(tmp_path: Path) -> 
     assert cap_out.getvalue() == ""
     assert "eligible spawn" in cap_err.getvalue()
     assert "Traceback" not in cap_err.getvalue()
+
+
+def test_cli_render_static_and_bootstrap_snapshot_outputs(tmp_path: Path) -> None:
+    # Static warehouse SVG export via CLI
+    static_svg = tmp_path / "static_5x4.svg"
+    out_s = io.StringIO()
+    err_s = io.StringIO()
+    rc_s = main(
+        [
+            "render",
+            "--map",
+            EXAMPLE_MAP,
+            "--output",
+            str(static_svg),
+            "--compact",
+        ],
+        stdout=out_s,
+        stderr=err_s,
+    )
+    assert rc_s == 0, err_s.getvalue()
+    summary_s = json.loads(out_s.getvalue())
+    assert summary_s["status"] == "rendered"
+    assert summary_s["mode"] == "static_map"
+    assert summary_s["autonomous_agents_active"] is False
+    assert summary_s["map_width"] == 5
+    assert summary_s["map_height"] == 4
+    root_s = ET.fromstring(static_svg.read_text(encoding="utf-8"))
+    assert root_s.attrib["data-map-id"] == "demo-warehouse-5x4"
+
+    # Bootstrap scenario SVG export twice -> byte-identical SVG files
+    svg_a = tmp_path / "nested" / "boot_a.svg"
+    svg_b = tmp_path / "nested" / "boot_b.svg"
+    for target in (svg_a, svg_b):
+        out_b = io.StringIO()
+        err_b = io.StringIO()
+        rc_b = main(
+            [
+                "render",
+                "--map",
+                EXAMPLE_MAP,
+                "--output",
+                str(target),
+                "--scenario-id",
+                "demo-visual",
+                "--seed",
+                "42",
+                "--robots",
+                "3",
+                "--tasks",
+                "4",
+                "--ticks",
+                "2",
+            ],
+            stdout=out_b,
+            stderr=err_b,
+        )
+        assert rc_b == 0, err_b.getvalue()
+        summary_b = json.loads(out_b.getvalue())
+        assert summary_b["mode"] == "bootstrap_snapshot"
+        assert summary_b["autonomous_agents_active"] is False
+        assert summary_b["sim_tick"] == 2
+        assert summary_b["robot_count"] == 3
+        assert summary_b["task_count"] == 4
+
+    assert svg_a.read_bytes() == svg_b.read_bytes()
+    parsed_b = ET.fromstring(svg_a.read_text(encoding="utf-8"))
+    assert parsed_b.attrib["data-robot-count"] == "3"
+    assert parsed_b.attrib["data-task-count"] == "4"
+
+    # Partial scenario flags, missing map, and invalid output directory fail cleanly.
+    for bad_render_args in (
+        ["render", "--map", EXAMPLE_MAP, "--output", str(tmp_path / "bad.svg"), "--seed", "42"],
+        ["render", "--map", str(tmp_path / "missing.json"), "--output", str(tmp_path / "m.svg")],
+        ["render", "--map", EXAMPLE_MAP, "--output", str(tmp_path)],
+        [
+            "render",
+            "--map",
+            EXAMPLE_MAP,
+            "--output",
+            str(tmp_path / "no_dir" / "x.svg"),
+            "--no-create-parents",
+        ],
+    ):
+        bad_out = io.StringIO()
+        bad_err = io.StringIO()
+        bad_rc = main(bad_render_args, stdout=bad_out, stderr=bad_err)
+        assert bad_rc == 1
+        assert bad_out.getvalue() == ""
+        assert "Traceback" not in bad_err.getvalue()
