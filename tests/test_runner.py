@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
 import json
 import random
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from pydantic import ValidationError
 
+import edgefleet.cli as cli_module
+import edgefleet.runner as runner_module
 from edgefleet.domain.geometry import GridCoord, MovementDirection
 from edgefleet.domain.identifiers import FrozenJsonMap, RobotId, ScenarioId
 from edgefleet.domain.task import TaskStatus
@@ -22,7 +27,13 @@ from edgefleet.runner import (
     validate_map_file,
 )
 from edgefleet.scenarios import ScenarioConfig, generate_scenario
-from edgefleet.simulation import ProposedAction, WorldSnapshot
+from edgefleet.simulation import (
+    ProposedAction,
+    SimulationEngine,
+    SimulationStage,
+    SimulationStepError,
+    WorldSnapshot,
+)
 
 EXAMPLE_MAP = Path("examples/maps/warehouse_5x4.json")
 
@@ -193,3 +204,46 @@ def test_runner_map_validation_and_error_handling(tmp_path: Path) -> None:
             task_count=1,
             ticks=True,
         )
+
+
+def test_runner_preserves_map_file_fails_on_step_error_and_avoids_nondeterministic_imports() -> (
+    None
+):
+    before_bytes = EXAMPLE_MAP.read_bytes()
+    cfg = BootstrapRunConfig(
+        map_path=EXAMPLE_MAP,
+        scenario_id=ScenarioId("immutable-file"),
+        seed=12,
+        robot_count=2,
+        task_count=2,
+        ticks=3,
+    )
+    res = run_bootstrap_simulation(cfg)
+    assert res.completed_steps == 3
+    assert EXAMPLE_MAP.read_bytes() == before_bytes
+
+    # Failed engine step must propagate cleanly as RunnerExecutionError.
+    with (
+        patch.object(
+            SimulationEngine,
+            "step",
+            side_effect=SimulationStepError(
+                tick=0,
+                stage=SimulationStage.ATOMIC_APPLICATION,
+                message="injected step failure",
+            ),
+        ),
+        pytest.raises(RunnerExecutionError, match="Simulation failed during step 0"),
+    ):
+        run_bootstrap_simulation(cfg)
+
+    # Confirm no wall-clock, random, or UUID imports in runner/CLI modules.
+    forbidden = {"time", "datetime", "random", "uuid"}
+    for mod in (runner_module, cli_module):
+        tree = ast.parse(inspect.getsource(mod))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                assert node.module.split(".")[0] not in forbidden

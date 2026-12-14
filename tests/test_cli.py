@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -130,3 +133,95 @@ def test_cli_rejects_invalid_inputs_cleanly(tmp_path: Path) -> None:
         assert out.getvalue() == ""
         assert err.getvalue()
         assert "Traceback" not in err.getvalue()
+
+
+def _installed_cli_executable() -> Path:
+    script_name = "edgefleet.exe" if os.name == "nt" else "edgefleet"
+    candidate = Path(sys.executable).with_name(script_name)
+    assert candidate.exists(), f"Expected installed CLI script at {candidate}"
+    return candidate
+
+
+def test_subprocess_module_and_installed_script_entry_points(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+
+    # python -m edgefleet --help
+    help_proc = subprocess.run(
+        [sys.executable, "-m", "edgefleet", "--help"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert help_proc.returncode == 0
+    assert "bootstrap simulator CLI" in help_proc.stdout
+
+    # python -m edgefleet run (twice -> identical deterministic JSON)
+    run_cmd = [
+        sys.executable,
+        "-m",
+        "edgefleet",
+        "run",
+        "--map",
+        EXAMPLE_MAP,
+        "--scenario-id",
+        "e2e-demo",
+        "--seed",
+        "42",
+        "--robots",
+        "3",
+        "--tasks",
+        "4",
+        "--ticks",
+        "10",
+    ]
+    run1 = subprocess.run(run_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+    run2 = subprocess.run(run_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+    assert run1.returncode == 0, run1.stderr
+    assert run2.returncode == 0, run2.stderr
+    assert run1.stdout == run2.stdout
+    payload = json.loads(run1.stdout)
+    assert payload["completed_steps"] == 10
+    assert payload["final_tick"] == 10
+    assert payload["emitted_event_count"] == 0
+
+    # Installed console script `edgefleet` / `edgefleet.exe`
+    script_exe = _installed_cli_executable()
+    script_proc = subprocess.run(
+        [
+            str(script_exe),
+            "run",
+            "--map",
+            EXAMPLE_MAP,
+            "--scenario-id",
+            "e2e-demo",
+            "--seed",
+            "42",
+            "--robots",
+            "3",
+            "--tasks",
+            "4",
+            "--ticks",
+            "10",
+        ],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert script_proc.returncode == 0, script_proc.stderr
+    assert script_proc.stdout == run1.stdout
+
+    # Malformed map JSON rejected cleanly via installed script with exit code 1
+    bad_map = tmp_path / "broken_map.json"
+    bad_map.write_text("{not valid json", encoding="utf-8")
+    bad_proc = subprocess.run(
+        [str(script_exe), "validate-map", "--map", str(bad_map)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bad_proc.returncode == 1
+    assert "Traceback" not in bad_proc.stderr
+    assert "Malformed warehouse map JSON" in bad_proc.stderr
