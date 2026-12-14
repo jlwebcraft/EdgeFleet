@@ -19,4 +19,5 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [SCENARIO_GENERATION.md](SCENARIO_GENERATION.md) | Reproducible warehouse scenario model, config, and seeded generator | Present | 2.4 |
 | [SIMULATION_ENGINE.md](SIMULATION_ENGINE.md) | SimulationClock, event queue, and six-stage execution loop | Present | 2.5 |
 | [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md) | Robot runtime initialization, immutable world snapshot, and atomic updates | Present | 2.6 |
+| [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md) | Task lifecycle transition table, cross-entity consistency, and Stage 6 events | Present | 2.7 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |

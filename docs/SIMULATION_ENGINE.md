@@ -56,9 +56,9 @@ Each call to `SimulationEngine.step()` executes the exact ordered stages from `A
 
 - **Simulation Engine owns:** Logical clock, stage ordering, frozen pre-step snapshot capture, proposal-set collection, required validator/applicator boundary invocation, and deterministic event recording.
 - **Agents own:** Local planning, movement intent, peer negotiation, and task bidding/ownership (deferred to Phases 3–7).
-- **Deliberately deferred beyond Roadmap 2.5–2.6:**
-  - Concrete runtime world-state and robot-state initialization/updates are now implemented in `edgefleet.simulation` (`RuntimeWorldSnapshot`, `RuntimeWorldState`, `initialize_robots_from_scenario`; see [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md)).
-  - Concrete task lifecycle state transitions (`2.7`), scenario runner and CLI (`2.8`), 2D grid visualizer (`2.10`).
+- **Deliberately deferred beyond Roadmap 2.5–2.7:**
+  - Concrete runtime world-state, robot-state, and task-lifecycle handlers are implemented in `edgefleet.simulation` ([ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md), [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md)).
+  - Scenario runner and CLI (`2.8`), 2D grid visualizer (`2.10`).
   - `RobotAgent` decision logic (Phase 3), A*/Dijkstra (Phase 4), QUIC/`MessageCodec`/fault-injection delivery (Phase 5), and `CollisionChecker`/`ReservationTable` (Phase 6).
 
 ---

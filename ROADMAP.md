@@ -88,7 +88,7 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 - [x] 2.4 Implement reproducible warehouse scenario generation with configurable maps and random seeds.
 - [x] 2.5 Implement the simulation clock, event model, and deterministic step/update loop.
 - [x] 2.6 Implement robot initialization, pose/state updates, battery state, current task, path, and availability.
-- [ ] 2.7 Implement task definitions and task lifecycle states (created, assigned, accepted, in progress, completed, failed/cancelled).
+- [x] 2.7 Implement task definitions and task lifecycle states (created, assigned, accepted, in progress, completed, failed/cancelled).
 - [ ] 2.8 Implement a basic simulator runner and command-line entry point.
 - [ ] 2.9 Add unit tests for model validation, map loading, simulation stepping, task lifecycle, and deterministic repeatability.
 - [ ] 2.10 Add a simple 2D grid visualizer or renderable state export for debugging the simulation.

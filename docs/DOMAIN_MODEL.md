@@ -97,6 +97,8 @@ classDiagram
         +RobotId assigned_robot_id
         +int ownership_epoch
         +ClaimId claim_id
+        +int created_at_tick
+        +int updated_at_tick
     }
     class Path {
         +tuple~GridCoord~ waypoints
@@ -215,7 +217,8 @@ classDiagram
 ## 7. Task Definition and Lifecycle (`task.py`)
 
 - **Immutable definition (`TaskDefinition`):** `task_id`, `pickup_location: GridCoord`, `drop_off_location: GridCoord`, `priority >= 0`, `estimated_work > 0` (finite), and `created_at_tick >= 0`.
-- **State snapshot (`TaskState`):** Immutable lifecycle snapshot (`status: TaskStatus`, `assigned_robot_id`, `ownership_epoch >= 0`, `claim_id: ClaimId | None`, `updated_at_tick >= 0`).
+- **State snapshot (`TaskState`):** Immutable lifecycle snapshot (`status: TaskStatus`, `assigned_robot_id`, `ownership_epoch >= 0`, `claim_id: ClaimId | None`, `created_at_tick >= 0`, `updated_at_tick >= created_at_tick`).
+- **Validated transitions (`transition_task_state`, `ALLOWED_TASK_TRANSITIONS`):** Enforce valid DAG lifecycle moves (`CREATED -> ASSIGNED -> ACCEPTED -> IN_PROGRESS -> COMPLETED`, plus cancellation/failure paths), terminal immutability (`TERMINAL_TASK_STATUSES`), monotonic `updated_at_tick >= created_at_tick`, and explicit `assigned_robot_id` requirements without central robot selection. See [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md).
 - **Validated snapshot replacement:** Replace `TaskState` via `state.with_updates(...)` (or `TaskState.model_validate({**state.model_dump(), ...})`). Do not use `model_copy(update=...)` because it bypasses enum, integer-bound, and lifecycle-consistency validation.
 - Supported `TaskStatus` states: `created`, `assigned`, `accepted`, `in_progress`, `completed`, `failed`, `cancelled` (`FR-026`).
 - Lifecycle consistency: `created` forbids `assigned_robot_id`; `assigned`, `accepted`, and `in_progress` require `assigned_robot_id`. Future `ADR-014` quorum certificates and lease managers plug into `ownership_epoch` and `claim_id` in Phase 7 without altering `TaskId`.
@@ -279,9 +282,9 @@ Aligned with `ADR-001` and `ADR-004`:
 
 ## 13. Deferred to Later Phases
 
-The following remain intentionally unimplemented after Roadmap `2.1`–`2.6` (external JSON map loading is in `edgefleet.maps` / [MAP_FORMAT.md](MAP_FORMAT.md); reproducible scenario generation is in `edgefleet.scenarios` / [SCENARIO_GENERATION.md](SCENARIO_GENERATION.md); clock, six-stage orchestration, and runtime robot/world state are in `edgefleet.simulation` / [SIMULATION_ENGINE.md](SIMULATION_ENGINE.md) and [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md)):
+The following remain intentionally unimplemented after Roadmap `2.1`–`2.7` (external JSON map loading is in `edgefleet.maps` / [MAP_FORMAT.md](MAP_FORMAT.md); reproducible scenario generation is in `edgefleet.scenarios` / [SCENARIO_GENERATION.md](SCENARIO_GENERATION.md); clock, six-stage orchestration, robot/world runtime state, and task lifecycle management are in `edgefleet.simulation` / [SIMULATION_ENGINE.md](SIMULATION_ENGINE.md), [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md), and [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md)):
 
-- **Roadmap `2.7`–`2.10`:** Task lifecycle transitions, simulator CLI runner, and 2D debug grid rendering.
+- **Roadmap `2.8`–`2.10`:** Simulator CLI runner and 2D debug grid rendering.
 - **Phase 3–4:** `RobotAgent`, local decision loops, occupancy perception updates, `GridGraph`, Dijkstra, A*, and dynamic rerouting.
 - **Phase 5–7:** `MessageCodec`, `P2PTransport` (`aioquic` / simulated transport), network fault injection, `ReservationTable`, conflict negotiation, deadlock recovery, task auctions, `TaskOwnershipCertificate` voting/quorum, and leases.
 - **Phase 8–14:** Edge ML models, FastAPI endpoints, MQTT telemetry, PostgreSQL/Redis persistence, Next.js dashboard, and benchmarks.

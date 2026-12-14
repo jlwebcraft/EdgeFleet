@@ -51,9 +51,10 @@ This document describes the robot runtime initialization, validated state replac
 
 ---
 
-## 5. Deliberately Deferred Beyond Roadmap 2.6
+## 5. Deliberately Deferred Beyond Roadmap 2.6–2.7
 
-- Task lifecycle transitions (`2.7`), simulator CLI/runner (`2.8`), and 2D debug grid visualizer (`2.10`).
+- Task lifecycle transitions and cross-entity task coupling are documented in [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md).
+- Simulator CLI/runner (`2.8`) and 2D debug grid visualizer (`2.10`).
 - `RobotAgent` local decision cycles and intent perception (Phase 3).
 - `GridGraph`, Dijkstra, A*, and dynamic rerouting (Phase 4).
 - QUIC/`P2PTransport`, `CollisionChecker`, `ReservationTable`, and decentralized task ownership (Phases 5–7).
