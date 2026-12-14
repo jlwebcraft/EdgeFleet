@@ -10,6 +10,7 @@ from pydantic import ValidationError
 
 from edgefleet.domain.geometry import GridCoord
 from edgefleet.domain.identifiers import MapId, ObstacleId, RobotId, ScenarioId, StationId, TaskId
+from edgefleet.domain.robot import RobotDefinition
 from edgefleet.domain.task import TaskDefinition
 from edgefleet.domain.warehouse import (
     Cell,
@@ -267,6 +268,26 @@ def test_invalid_counts_and_config_constraints_rejected(bad_count: object) -> No
     with pytest.raises(ValidationError):
         cfg.seed = 9
 
+    with pytest.raises(ValidationError):
+        ScenarioConfig(
+            scenario_id=ScenarioId("bad-prio"),
+            seed=0,
+            robot_count=1,
+            task_count=1,
+            max_task_priority=0,
+        )
+
+    with pytest.raises(ValidationError):
+        ScenarioConfig(
+            scenario_id=ScenarioId("bad-thresh"),
+            seed=0,
+            robot_count=1,
+            task_count=0,
+            battery_capacity=50.0,
+            initial_battery=40.0,
+            low_battery_threshold=55.0,
+        )
+
 
 def test_capacity_and_missing_station_failures_produce_no_partial_scenario() -> None:
     warehouse = load_map_from_file(EXAMPLE_MAP_PATH)
@@ -335,4 +356,38 @@ def test_scenario_consistency_rejects_tampered_task_or_spawn() -> None:
                 **scenario.model_dump(),
                 "tasks": (bad_task.model_dump(),),
             }
+        )
+
+    # Zero-padded deterministic IDs at 10+ fleet/task counts and allow_station_spawns tampering.
+    large_map = _make_custom_map(width=6, height=4)
+    scen_10 = generate_scenario(
+        large_map,
+        ScenarioConfig(scenario_id=ScenarioId("scen-10"), seed=5, robot_count=10, task_count=10),
+    )
+    assert scen_10.robots[0].robot_id == RobotId("robot-01")
+    assert scen_10.robots[-1].robot_id == RobotId("robot-10")
+    assert scen_10.tasks[0].task_id == TaskId("task-01")
+    assert scen_10.tasks[-1].task_id == TaskId("task-10")
+    assert len({r.initial_position for r in scen_10.robots}) == 10
+
+    station_spawn_cfg = ScenarioConfig(
+        scenario_id=ScenarioId("no-st-spawn"),
+        seed=1,
+        robot_count=1,
+        task_count=0,
+        allow_station_spawns=False,
+    )
+    with pytest.raises(ValidationError, match="station cell"):
+        WarehouseScenario(
+            scenario_id=ScenarioId("no-st-spawn"),
+            seed=1,
+            config=station_spawn_cfg,
+            warehouse_map=large_map,
+            robots=(
+                RobotDefinition(
+                    robot_id=RobotId("robot-01"),
+                    initial_position=large_map.pickup_stations[0].position,
+                ),
+            ),
+            tasks=(),
         )

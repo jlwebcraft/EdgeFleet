@@ -278,6 +278,30 @@ def test_obstacle_and_station_inconsistencies_and_unknown_fields_rejected() -> N
     with pytest.raises(MapValidationError, match="is_traversable"):
         load_map_from_json(json.dumps(extra_cell))
 
+    bad_obs_container = _valid_2x3_payload()
+    bad_obs_container["static_obstacles"] = {"obs-1": [0, 1]}
+    with pytest.raises(MapValidationError, match="static_obstacles"):
+        load_map_from_json(json.dumps(bad_obs_container))
+
+    oob_station = _valid_2x3_payload()
+    oob_station["drop_off_stations"] = [
+        {"station_id": "d-oob", "position": {"x": 2, "y": 0}, "station_type": "dropoff"},
+    ]
+    with pytest.raises(MapValidationError, match="out of bounds"):
+        load_map_from_json(json.dumps(oob_station))
+
+    blank_label = _valid_2x3_payload()
+    blank_label["pickup_stations"] = [
+        {
+            "station_id": "p-1",
+            "position": {"x": 0, "y": 0},
+            "station_type": "pickup",
+            "label": "   ",
+        },
+    ]
+    with pytest.raises(MapValidationError, match="Label must not be blank"):
+        load_map_from_json(json.dumps(blank_label))
+
 
 def test_file_errors_missing_directory_and_invalid_encoding(tmp_path: Path) -> None:
     missing = tmp_path / "does_not_exist.json"
@@ -295,3 +319,10 @@ def test_file_errors_missing_directory_and_invalid_encoding(tmp_path: Path) -> N
     # Confirm exception hierarchy root catches all loader failures cleanly.
     with pytest.raises(MapLoadError):
         load_map_from_file(missing)
+
+    malformed_file = tmp_path / "broken.json"
+    malformed_file.write_text('{"schema_version": 1, ', encoding="utf-8")
+    loaded_bad: WarehouseMap | None = None
+    with pytest.raises(MapParseError, match="Malformed warehouse map JSON"):
+        loaded_bad = load_map_from_file(malformed_file)
+    assert loaded_bad is None
