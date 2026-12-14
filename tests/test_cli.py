@@ -225,3 +225,59 @@ def test_subprocess_module_and_installed_script_entry_points(tmp_path: Path) -> 
     assert bad_proc.returncode == 1
     assert "Traceback" not in bad_proc.stderr
     assert "Malformed warehouse map JSON" in bad_proc.stderr
+
+    # `--no-station-spawns` restricts spawns away from stations; excess robots exit 1.
+    no_st_out = io.StringIO()
+    no_st_err = io.StringIO()
+    no_st_rc = main(
+        [
+            "run",
+            "--map",
+            EXAMPLE_MAP,
+            "--scenario-id",
+            "no-stations",
+            "--seed",
+            "7",
+            "--robots",
+            "4",
+            "--tasks",
+            "2",
+            "--ticks",
+            "2",
+            "--no-station-spawns",
+            "--compact",
+        ],
+        stdout=no_st_out,
+        stderr=no_st_err,
+    )
+    assert no_st_rc == 0
+    no_st_data = json.loads(no_st_out.getvalue())
+    station_coords = {(0, 0), (0, 3), (4, 0), (4, 3)}
+    for r in no_st_data["robots"]:
+        assert (r["position"]["x"], r["position"]["y"]) not in station_coords
+
+    cap_out = io.StringIO()
+    cap_err = io.StringIO()
+    cap_rc = main(
+        [
+            "run",
+            "--map",
+            EXAMPLE_MAP,
+            "--scenario-id",
+            "too-many",
+            "--seed",
+            "7",
+            "--robots",
+            "99",
+            "--tasks",
+            "1",
+            "--ticks",
+            "1",
+        ],
+        stdout=cap_out,
+        stderr=cap_err,
+    )
+    assert cap_rc == 1
+    assert cap_out.getvalue() == ""
+    assert "eligible spawn" in cap_err.getvalue()
+    assert "Traceback" not in cap_err.getvalue()
