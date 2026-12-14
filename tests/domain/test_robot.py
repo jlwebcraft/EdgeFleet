@@ -119,6 +119,33 @@ def test_invalid_robot_battery_states_and_coordinates_rejected() -> None:
             current_task_id=TaskId("t1"),
         )
 
+    with pytest.raises(ValidationError):
+        RobotDefinition(
+            robot_id=RobotId("r1"),
+            initial_position=GridCoord(x=0, y=0),
+            battery_capacity=50.0,
+            initial_battery=40.0,
+            low_battery_threshold=60.0,
+        )
+
+    with pytest.raises(ValidationError):
+        RobotState.model_validate(
+            {
+                "robot_id": "r1",
+                "position": {"x": 0, "y": 0},
+                "battery_level": True,
+                "state_version": 0,
+            }
+        )
+
+    with pytest.raises(ValidationError):
+        RobotState(
+            robot_id=RobotId("r1"),
+            position=GridCoord(x=0, y=0),
+            battery_level=80.0,
+            state_version=-1,
+        )
+
 
 def test_validated_robot_state_replacement_rejects_invalid_updates() -> None:
     state = RobotState(

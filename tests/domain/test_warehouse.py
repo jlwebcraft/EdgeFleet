@@ -221,3 +221,31 @@ def test_dynamic_obstacle_lifecycle_bounds() -> None:
             activated_at_tick=5,
             expires_at_tick=5,
         )
+
+    # Dynamic obstacle without expiry is valid; blank label and out-of-bounds cell_at rejected.
+    persistent_dyn = DynamicObstacle(
+        obstacle_id=ObstacleId("dyn-open"),
+        position=GridCoord(x=0, y=0),
+        activated_at_tick=0,
+        expires_at_tick=None,
+    )
+    assert persistent_dyn.expires_at_tick is None
+
+    with pytest.raises(ValidationError):
+        Station(
+            station_id=StationId("p-blank"),
+            position=GridCoord(x=0, y=0),
+            station_type=StationType.PICKUP,
+            label="   ",
+        )
+
+    warehouse = WarehouseMap(
+        map_id=MapId("wh-imm"),
+        width=2,
+        height=2,
+        cells=tuple(_build_grid_cells(2, 2)),
+    )
+    with pytest.raises(ValueError, match="out of bounds"):
+        warehouse.cell_at(GridCoord(x=2, y=0))
+    with pytest.raises(ValidationError):
+        warehouse.width = 5

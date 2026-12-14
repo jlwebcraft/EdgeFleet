@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 from pydantic import ValidationError
 
@@ -106,3 +108,6 @@ def test_movement_directions_ordering_deltas_and_costs() -> None:
         MovementDirection.WAIT.step_cost()
     with pytest.raises(ValueError, match="non-negative"):
         MovementDirection.WAIT.step_cost(wait_cost=-0.1)
+    for bad_wait in (math.nan, math.inf, True):
+        with pytest.raises(ValueError):
+            MovementDirection.WAIT.step_cost(wait_cost=bad_wait)

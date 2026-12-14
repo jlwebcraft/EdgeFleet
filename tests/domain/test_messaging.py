@@ -74,3 +74,12 @@ def test_invalid_message_metadata_and_payload_rejected() -> None:
 
     with pytest.raises(ValidationError):
         MessageEnvelope.model_validate({**base_kwargs, "payload": {"eta": math.nan}})
+
+    with pytest.raises(ValidationError):
+        MessageEnvelope.model_validate({**base_kwargs, "expires_at_tick": 4})
+
+    with pytest.raises(ValidationError):
+        MessageEnvelope.model_validate({**base_kwargs, "sim_tick": True})
+
+    with pytest.raises(ValidationError):
+        MessageEnvelope.model_validate({**base_kwargs, "sequence_number": False})

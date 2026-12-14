@@ -63,3 +63,13 @@ def test_invalid_paths_rejected() -> None:
 
     with pytest.raises(ValidationError):
         Path(waypoints=("bad",), total_cost=0.0)  # type: ignore[arg-type]
+
+    with pytest.raises(ValidationError):
+        Path(waypoints=(GridCoord(x=0, y=0),), total_cost=math.inf)
+
+    with pytest.raises(ValidationError):
+        Path.model_validate({"waypoints": [{"x": 0, "y": 0}], "total_cost": True})
+
+    route = Path(waypoints=(GridCoord(x=0, y=0), GridCoord(x=1, y=0)), total_cost=1.0)
+    with pytest.raises(ValidationError):
+        route.total_cost = 9.0

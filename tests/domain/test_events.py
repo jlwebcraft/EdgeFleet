@@ -70,3 +70,20 @@ def test_invalid_simulation_event_fields_rejected() -> None:
             category=EventCategory.SIMULATION_STEPPED,
             data={"metric": math.inf},
         )
+
+    # Identical (sim_tick, sequence_id) breaks ties deterministically via category/entity/event_id.
+    ev_a = SimulationEvent(
+        event_id=EventId("evt-b"),
+        sim_tick=1,
+        sequence_id=0,
+        category=EventCategory.ROBOT_MOVED,
+        entity_id="robot-02",
+    )
+    ev_b = SimulationEvent(
+        event_id=EventId("evt-a"),
+        sim_tick=1,
+        sequence_id=0,
+        category=EventCategory.ROBOT_MOVED,
+        entity_id="robot-01",
+    )
+    assert sorted([ev_a, ev_b], key=lambda item: item.sort_key) == [ev_b, ev_a]

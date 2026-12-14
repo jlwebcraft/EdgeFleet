@@ -8,12 +8,15 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from edgefleet.domain.identifiers import (
+    ClaimId,
+    ConfigurationId,
     EventId,
     FrozenJsonField,
     FrozenJsonMap,
     MapId,
     MessageId,
     ObstacleId,
+    PositiveFiniteFloat,
     ReservationId,
     RobotId,
     StationId,
@@ -23,6 +26,10 @@ from edgefleet.domain.identifiers import (
 
 class _MappingHolder(BaseModel):
     payload: FrozenJsonField
+
+
+class _PositiveFloatHolder(BaseModel):
+    value: PositiveFiniteFloat
 
 
 def test_valid_identifiers_and_normalization() -> None:
@@ -88,3 +95,19 @@ def test_frozen_json_map_immutability_and_finite_validation() -> None:
 
     with pytest.raises(ValidationError):
         _MappingHolder(payload={"inf_val": math.inf})
+
+    # Non-string mapping keys, arbitrary objects, and non-positive PositiveFiniteFloat rejected.
+    with pytest.raises(ValidationError):
+        _MappingHolder.model_validate({"payload": {1: "bad"}})
+
+    with pytest.raises(ValidationError):
+        _MappingHolder.model_validate({"payload": {"obj": object()}})
+
+    assert isinstance(holder.payload.to_dict(), dict)
+    assert ClaimId("c1") != ConfigurationId("c1")
+    with pytest.raises(ValidationError):
+        _PositiveFloatHolder(value=0.0)
+    with pytest.raises(ValidationError):
+        _PositiveFloatHolder(value=-1.0)
+    with pytest.raises(ValidationError):
+        _PositiveFloatHolder.model_validate({"value": True})

@@ -316,3 +316,11 @@ def test_invalid_transitions_ticks_and_ownership_rejected() -> None:
             created_at_tick=5,
             updated_at_tick=4,
         )
+
+    # TaskState claim_id clear and frozen immutability checks.
+    with_claim = assigned.with_updates(claim_id=ClaimId("c-9"), updated_at_tick=5)
+    assert with_claim.claim_id == ClaimId("c-9")
+    cleared_claim = with_claim.with_updates(claim_id=None, updated_at_tick=6)
+    assert cleared_claim.claim_id is None
+    with pytest.raises(ValidationError):
+        cleared_claim.ownership_epoch = 99

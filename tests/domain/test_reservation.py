@@ -185,3 +185,23 @@ def test_zero_length_and_non_adjacent_edges_rejected() -> None:
             tick=2,
             expires_at_tick=3,
         )
+
+    # Stationary waiting produces a VertexReservation with no EdgeReservation; bool/neg rejected.
+    wait_vr = VertexReservation(
+        reservation_id=ReservationId("vr-wait"),
+        owner_id=RobotId("r1"),
+        cell=GridCoord(x=0, y=0),
+        tick=2,
+        expires_at_tick=3,
+    )
+    assert wait_vr.conflict_key == (GridCoord(x=0, y=0), 2)
+    with pytest.raises(ValidationError):
+        VertexReservation.model_validate(
+            {
+                "reservation_id": "vr-bool",
+                "owner_id": "r1",
+                "cell": {"x": 0, "y": 0},
+                "tick": 1,
+                "expires_at_tick": True,
+            }
+        )
