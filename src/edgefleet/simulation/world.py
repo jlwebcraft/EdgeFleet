@@ -18,7 +18,7 @@ from edgefleet.domain.identifiers import (
 )
 from edgefleet.domain.messaging import MessageEnvelope
 from edgefleet.domain.robot import RobotDefinition, RobotState
-from edgefleet.domain.task import TaskDefinition
+from edgefleet.domain.task import TERMINAL_TASK_STATUSES, TaskDefinition, TaskState, TaskStatus
 from edgefleet.domain.timing import SimulationTick
 from edgefleet.domain.warehouse import WarehouseMap
 from edgefleet.scenarios import WarehouseScenario
@@ -38,6 +38,7 @@ from edgefleet.simulation.robots import (
     initialize_robots,
     initialize_robots_from_scenario,
 )
+from edgefleet.simulation.tasks import initialize_tasks, initialize_tasks_from_scenario
 
 
 class WorldStateError(ValueError):
@@ -59,15 +60,16 @@ class RuntimeWorldSnapshot(BaseModel):
     warehouse_map: WarehouseMap
     robots: tuple[RobotState, ...] = ()
     task_definitions: tuple[TaskDefinition, ...] = ()
+    task_states: tuple[TaskState, ...] = ()
 
     @model_validator(mode="after")
     def _validate_world_integrity(self) -> RuntimeWorldSnapshot:
-        seen_task_ids: set[TaskId] = set()
+        defs_by_id: dict[TaskId, TaskDefinition] = {}
         for task in self.task_definitions:
-            if task.task_id in seen_task_ids:
+            if task.task_id in defs_by_id:
                 msg = f"Duplicate TaskId '{task.task_id}' in RuntimeWorldSnapshot."
                 raise ValueError(msg)
-            seen_task_ids.add(task.task_id)
+            defs_by_id[task.task_id] = task
             if not self.warehouse_map.is_traversable(task.pickup_location):
                 msg = (
                     f"Task '{task.task_id}' pickup_location {task.pickup_location.as_tuple()} "
@@ -81,12 +83,13 @@ class RuntimeWorldSnapshot(BaseModel):
                 )
                 raise ValueError(msg)
 
-        seen_robot_ids: set[RobotId] = set()
+        robots_by_id: dict[RobotId, RobotState] = {}
+        robot_task_claims: dict[TaskId, RobotId] = {}
         for robot in self.robots:
-            if robot.robot_id in seen_robot_ids:
+            if robot.robot_id in robots_by_id:
                 msg = f"Duplicate RobotId '{robot.robot_id}' in RuntimeWorldSnapshot."
                 raise ValueError(msg)
-            seen_robot_ids.add(robot.robot_id)
+            robots_by_id[robot.robot_id] = robot
 
             for cell_coord in robot.occupied_cells():
                 if not self.warehouse_map.is_traversable(cell_coord):
@@ -104,14 +107,95 @@ class RuntimeWorldSnapshot(BaseModel):
                     )
                     raise ValueError(msg)
 
-            if robot.current_task_id is not None and robot.current_task_id not in seen_task_ids:
-                msg = f"Robot '{robot.robot_id}' references unknown task '{robot.current_task_id}'."
-                raise ValueError(msg)
+            if robot.current_task_id is not None:
+                if robot.current_task_id not in defs_by_id:
+                    msg = (
+                        f"Robot '{robot.robot_id}' references unknown task "
+                        f"'{robot.current_task_id}'."
+                    )
+                    raise ValueError(msg)
+                prior_holder = robot_task_claims.get(robot.current_task_id)
+                if prior_holder is not None:
+                    msg = (
+                        f"Conflicting assignment: task '{robot.current_task_id}' is referenced "
+                        f"by both '{prior_holder}' and '{robot.robot_id}'."
+                    )
+                    raise ValueError(msg)
+                robot_task_claims[robot.current_task_id] = robot.robot_id
 
         ordered_tasks = tuple(sorted(self.task_definitions, key=lambda t: t.task_id))
         ordered_robots = tuple(sorted(self.robots, key=lambda r: r.robot_id))
+
+        if "task_states" not in self.model_fields_set:
+            resolved_task_states = initialize_tasks(ordered_tasks)
+        else:
+            seen_state_ids: set[TaskId] = set()
+            active_owners: dict[RobotId, TaskId] = {}
+            for state in self.task_states:
+                if state.task_id in seen_state_ids:
+                    msg = f"Duplicate TaskState TaskId '{state.task_id}' in RuntimeWorldSnapshot."
+                    raise ValueError(msg)
+                seen_state_ids.add(state.task_id)
+                defn = defs_by_id.get(state.task_id)
+                if defn is None:
+                    msg = (
+                        f"TaskState '{state.task_id}' has no matching TaskDefinition "
+                        "in RuntimeWorldSnapshot."
+                    )
+                    raise ValueError(msg)
+                if state.created_at_tick != defn.created_at_tick:
+                    msg = (
+                        f"TaskState '{state.task_id}' created_at_tick={state.created_at_tick} "
+                        f"differs from TaskDefinition created_at_tick={defn.created_at_tick}."
+                    )
+                    raise ValueError(msg)
+                if state.assigned_robot_id is not None:
+                    if state.assigned_robot_id not in robots_by_id:
+                        msg = (
+                            f"TaskState '{state.task_id}' references unknown robot "
+                            f"'{state.assigned_robot_id}'."
+                        )
+                        raise ValueError(msg)
+                    if state.status in {
+                        TaskStatus.ASSIGNED,
+                        TaskStatus.ACCEPTED,
+                        TaskStatus.IN_PROGRESS,
+                    }:
+                        prior_task = active_owners.get(state.assigned_robot_id)
+                        if prior_task is not None:
+                            msg = (
+                                f"Robot '{state.assigned_robot_id}' holds conflicting active "
+                                f"tasks '{prior_task}' and '{state.task_id}'."
+                            )
+                            raise ValueError(msg)
+                        active_owners[state.assigned_robot_id] = state.task_id
+                        assigned_robot = robots_by_id[state.assigned_robot_id]
+                        if assigned_robot.current_task_id != state.task_id:
+                            msg = (
+                                f"Active task '{state.task_id}' assigns robot "
+                                f"'{state.assigned_robot_id}', whose current_task_id is "
+                                f"'{assigned_robot.current_task_id}'."
+                            )
+                            raise ValueError(msg)
+                if state.status in TERMINAL_TASK_STATUSES and state.task_id in robot_task_claims:
+                    msg = (
+                        f"Terminal task '{state.task_id}' ({state.status.value}) cannot remain "
+                        f"held as current_task_id by robot '{robot_task_claims[state.task_id]}'."
+                    )
+                    raise ValueError(msg)
+
+            if seen_state_ids != set(defs_by_id.keys()):
+                missing = sorted(set(defs_by_id.keys()) - seen_state_ids)
+                msg = (
+                    "RuntimeWorldSnapshot requires one TaskState per TaskDefinition; "
+                    f"missing: {[m.root for m in missing]}."
+                )
+                raise ValueError(msg)
+            resolved_task_states = tuple(sorted(self.task_states, key=lambda s: s.task_id))
+
         object.__setattr__(self, "task_definitions", ordered_tasks)
         object.__setattr__(self, "robots", ordered_robots)
+        object.__setattr__(self, "task_states", resolved_task_states)
         return self
 
     @property
@@ -150,6 +234,25 @@ class RuntimeWorldSnapshot(BaseModel):
                 return task
         msg = f"Unknown TaskId '{task_id}' in world snapshot."
         raise WorldStateError(msg)
+
+    def find_task(self, task_id: TaskId) -> TaskState | None:
+        """Return the runtime ``TaskState`` for ``task_id``, or ``None`` if absent."""
+        for state in self.task_states:
+            if state.task_id == task_id:
+                return state
+        return None
+
+    def get_task(self, task_id: TaskId) -> TaskState:
+        """Return the runtime ``TaskState`` for ``task_id`` or raise ``WorldStateError``."""
+        state = self.find_task(task_id)
+        if state is None:
+            msg = f"Unknown TaskId '{task_id}' in world snapshot."
+            raise WorldStateError(msg)
+        return state
+
+    def iter_tasks(self) -> Iterator[TaskState]:
+        """Yield runtime task states in deterministic ascending ``TaskId`` order."""
+        return iter(self.task_states)
 
     def apply_validated_updates(
         self,
@@ -210,6 +313,7 @@ class RuntimeWorldSnapshot(BaseModel):
                 warehouse_map=self.warehouse_map,
                 robots=merged_robots,
                 task_definitions=self.task_definitions,
+                task_states=self.task_states,
             )
         except ValidationError as exc:
             msg = f"Atomic world snapshot replacement failed validation: {exc}"
@@ -225,6 +329,22 @@ class RuntimeWorldSnapshot(BaseModel):
                 "height": self.warehouse_map.height,
                 "sim_tick": self.sim_tick,
                 "task_ids": [task.task_id.root for task in self.task_definitions],
+                "task_states": [
+                    {
+                        "task_id": state.task_id.root,
+                        "status": state.status.value,
+                        "assigned_robot_id": (
+                            state.assigned_robot_id.root
+                            if state.assigned_robot_id is not None
+                            else None
+                        ),
+                        "ownership_epoch": state.ownership_epoch,
+                        "claim_id": state.claim_id.root if state.claim_id is not None else None,
+                        "created_at_tick": state.created_at_tick,
+                        "updated_at_tick": state.updated_at_tick,
+                    }
+                    for state in self.task_states
+                ],
                 "robots": [
                     {
                         "robot_id": robot.robot_id.root,
@@ -273,12 +393,14 @@ class RuntimeWorldState:
     ) -> RuntimeWorldState:
         """Initialize a ``RuntimeWorldState`` from a validated ``WarehouseScenario``."""
         robots = initialize_robots_from_scenario(scenario, initial_tick=initial_tick)
+        task_states = initialize_tasks_from_scenario(scenario)
         snapshot = RuntimeWorldSnapshot(
             scenario_id=scenario.scenario_id,
             sim_tick=initial_tick,
             warehouse_map=scenario.warehouse_map,
             robots=robots,
             task_definitions=scenario.tasks,
+            task_states=task_states,
         )
         return cls(snapshot)
 
@@ -298,6 +420,7 @@ class RuntimeWorldState:
             warehouse_map=warehouse_map,
             initial_tick=initial_tick,
         )
+        initialized_tasks = initialize_tasks(tasks)
         try:
             snapshot = RuntimeWorldSnapshot(
                 scenario_id=scenario_id,
@@ -305,6 +428,7 @@ class RuntimeWorldState:
                 warehouse_map=warehouse_map,
                 robots=initialized_robots,
                 task_definitions=tuple(tasks),
+                task_states=initialized_tasks,
             )
         except ValidationError as exc:
             msg = f"Invalid definitions for RuntimeWorldState: {exc}"
@@ -331,6 +455,11 @@ class RuntimeWorldState:
         """Return all robot snapshots in deterministic ascending ``RobotId`` order."""
         return self._snapshot.robots
 
+    @property
+    def tasks(self) -> tuple[TaskState, ...]:
+        """Return all runtime task states in deterministic ascending ``TaskId`` order."""
+        return self._snapshot.task_states
+
     def find_robot(self, robot_id: RobotId) -> RobotState | None:
         """Return the current ``RobotState`` for ``robot_id``, or ``None`` if absent."""
         return self._snapshot.find_robot(robot_id)
@@ -342,6 +471,18 @@ class RuntimeWorldState:
     def iter_robots(self) -> Iterator[RobotState]:
         """Yield current robot states in deterministic ascending ``RobotId`` order."""
         return self._snapshot.iter_robots()
+
+    def find_task(self, task_id: TaskId) -> TaskState | None:
+        """Return the current ``TaskState`` for ``task_id``, or ``None`` if absent."""
+        return self._snapshot.find_task(task_id)
+
+    def get_task(self, task_id: TaskId) -> TaskState:
+        """Return the current ``TaskState`` for ``task_id`` or raise ``WorldStateError``."""
+        return self._snapshot.get_task(task_id)
+
+    def iter_tasks(self) -> Iterator[TaskState]:
+        """Yield current task states in deterministic ascending ``TaskId`` order."""
+        return self._snapshot.iter_tasks()
 
     def capture_world_state(self, tick: int) -> FrozenJsonField:
         """Implement ``WorldSnapshotProvider`` for ``SimulationEngine`` Stage 1."""

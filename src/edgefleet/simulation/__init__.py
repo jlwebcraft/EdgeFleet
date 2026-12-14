@@ -40,6 +40,12 @@ from edgefleet.simulation.robots import (
     initialize_robots,
     initialize_robots_from_scenario,
 )
+from edgefleet.simulation.tasks import (
+    TaskInitializationError,
+    TaskStateUpdateError,
+    initialize_tasks,
+    initialize_tasks_from_scenario,
+)
 from edgefleet.simulation.world import (
     RuntimeWorldSnapshot,
     RuntimeWorldState,
@@ -76,6 +82,8 @@ __all__ = [
     "SimulationStage",
     "SimulationStepError",
     "StepResult",
+    "TaskInitializationError",
+    "TaskStateUpdateError",
     "TelemetryObserver",
     "WorldSnapshot",
     "WorldSnapshotProvider",
@@ -83,5 +91,7 @@ __all__ = [
     "build_updated_robot_state",
     "initialize_robots",
     "initialize_robots_from_scenario",
+    "initialize_tasks",
+    "initialize_tasks_from_scenario",
     "validate_strict_tick",
 ]
