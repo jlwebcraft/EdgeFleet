@@ -41,7 +41,17 @@ from edgefleet.domain.robot import (
     RobotState,
     SingleCellFootprint,
 )
-from edgefleet.domain.task import TaskDefinition, TaskState, TaskStatus
+from edgefleet.domain.task import (
+    ALLOWED_TASK_TRANSITIONS,
+    TERMINAL_TASK_STATUSES,
+    TaskDefinition,
+    TaskLifecycleError,
+    TaskState,
+    TaskStatus,
+    initialize_task_state,
+    is_transition_allowed,
+    transition_task_state,
+)
 from edgefleet.domain.timing import (
     PositiveSimulationTick,
     SimulationTick,
@@ -59,7 +69,9 @@ from edgefleet.domain.warehouse import (
 )
 
 __all__ = [
+    "ALLOWED_TASK_TRANSITIONS",
     "CARDINAL_DIRECTIONS",
+    "TERMINAL_TASK_STATUSES",
     "Cell",
     "CellKind",
     "ClaimId",
@@ -104,10 +116,14 @@ __all__ = [
     "StationType",
     "TaskDefinition",
     "TaskId",
+    "TaskLifecycleError",
     "TaskState",
     "TaskStatus",
     "UndirectedEdge",
     "VertexReservation",
     "WarehouseMap",
+    "initialize_task_state",
+    "is_transition_allowed",
     "normalize_edge",
+    "transition_task_state",
 ]
