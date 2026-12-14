@@ -9,12 +9,14 @@ from pathlib import Path
 from typing import Final
 
 from edgefleet.domain.geometry import GridCoord
+from edgefleet.domain.robot import RobotAvailability, RobotHealthStatus, RobotState
 from edgefleet.domain.warehouse import (
     CellKind,
     Station,
     StationType,
     WarehouseMap,
 )
+from edgefleet.simulation.world import RuntimeWorldSnapshot
 
 DEFAULT_CELL_SIZE: Final[int] = 76
 MIN_CELL_SIZE: Final[int] = 48
@@ -27,6 +29,25 @@ BOTTOM_MARGIN: Final[int] = 24
 BASE_PANEL_HEIGHT: Final[int] = 360
 
 _SVG_NS: Final[str] = "http://www.w3.org/2000/svg"
+
+
+_AVAILABILITY_STYLE: Final[dict[RobotAvailability, tuple[str, str, str, str]]] = {
+    # (short_code, stroke_color, fill_color, stroke_dasharray)
+    RobotAvailability.IDLE: ("IDL", "#475569", "#f8fafc", "4,2"),
+    RobotAvailability.ASSIGNED: ("ASN", "#1d4ed8", "#eff6ff", ""),
+    RobotAvailability.NAVIGATING: ("NAV", "#0369a1", "#e0f2fe", ""),
+    RobotAvailability.BLOCKED: ("BLK", "#b45309", "#fef3c7", "5,2"),
+    RobotAvailability.CHARGING: ("CHG", "#0f766e", "#ccfbf1", "2,2"),
+    RobotAvailability.FAILED: ("FAIL", "#b91c1c", "#fee2e2", ""),
+    RobotAvailability.OFFLINE: ("OFF", "#64748b", "#e2e8f0", "2,3"),
+}
+
+_HEALTH_CODE: Final[dict[RobotHealthStatus, str]] = {
+    RobotHealthStatus.HEALTHY: "ok",
+    RobotHealthStatus.DEGRADED: "deg",
+    RobotHealthStatus.LOW_BATTERY: "low",
+    RobotHealthStatus.FAILED: "fail",
+}
 
 
 class VisualizationError(ValueError):
@@ -163,20 +184,222 @@ def _render_station(
     )
 
 
-def _render_static_legend(
+def _render_robot_paths(
+    paths_group: ET.Element,
+    snapshot: RuntimeWorldSnapshot,
+    *,
+    cell_size: int,
+) -> None:
+    for robot in snapshot.iter_robots():
+        path = robot.current_path
+        if path.is_empty:
+            continue
+        coords_px = [grid_cell_center(wp, cell_size=cell_size) for wp in path.waypoints]
+        points_str = " ".join(f"{x:.1f},{y:.1f}" for x, y in coords_px)
+        chain_str = " -> ".join(f"({wp.x},{wp.y})" for wp in path.waypoints)
+
+        path_el = _sub_el(
+            paths_group,
+            "g",
+            id=f"path-{robot.robot_id.root}",
+            **{
+                "data-robot-id": robot.robot_id.root,
+                "data-waypoint-count": str(len(path.waypoints)),
+                "data-total-cost": f"{path.total_cost:.2f}",
+            },
+        )
+        _sub_el(
+            path_el,
+            "title",
+            text=f"Path {robot.robot_id.root}: {chain_str} (cost={path.total_cost:.2f})",
+        )
+        _sub_el(
+            path_el,
+            "polyline",
+            points=points_str,
+            fill="none",
+            stroke="#0284c7",
+            **{
+                "stroke-width": "3",
+                "stroke-dasharray": "6,3",
+                "stroke-linecap": "round",
+                "stroke-linejoin": "round",
+            },
+        )
+        for wx, wy in coords_px:
+            _sub_el(
+                path_el,
+                "circle",
+                cx=f"{wx:.1f}",
+                cy=f"{wy:.1f}",
+                r="3",
+                fill="#0284c7",
+            )
+        end_x, end_y = coords_px[-1]
+        _sub_el(
+            path_el,
+            "circle",
+            cx=f"{end_x:.1f}",
+            cy=f"{end_y:.1f}",
+            r="6",
+            fill="none",
+            stroke="#0369a1",
+            **{"stroke-width": "1.8"},
+        )
+
+
+def _render_robot(
+    robots_group: ET.Element,
+    robot: RobotState,
+    *,
+    cell_size: int,
+) -> None:
+    cx, cy = grid_cell_center(robot.position, cell_size=cell_size)
+    left, top = grid_cell_top_left(robot.position, cell_size=cell_size)
+    avail_code, stroke_col, fill_col, dash = _AVAILABILITY_STYLE[robot.availability]
+    health_code = _HEALTH_CODE[robot.health]
+    task_label = robot.current_task_id.root if robot.current_task_id is not None else "-"
+    battery_pct = round((robot.battery_level / robot.battery_capacity) * 100.0)
+
+    robot_el = _sub_el(
+        robots_group,
+        "g",
+        id=f"robot-{robot.robot_id.root}",
+        **{
+            "data-robot-id": robot.robot_id.root,
+            "data-x": str(robot.position.x),
+            "data-y": str(robot.position.y),
+            "data-availability": robot.availability.value,
+            "data-health": robot.health.value,
+            "data-battery-level": f"{robot.battery_level:.2f}",
+            "data-battery-capacity": f"{robot.battery_capacity:.2f}",
+            "data-task-id": task_label,
+        },
+    )
+    _sub_el(
+        robot_el,
+        "title",
+        text=(
+            f"Robot {robot.robot_id.root} @ ({robot.position.x},{robot.position.y}) | "
+            f"avail={robot.availability.value} | health={robot.health.value} | "
+            f"battery={robot.battery_level:.1f}/{robot.battery_capacity:.1f} ({battery_pct}%) | "
+            f"task={task_label}"
+        ),
+    )
+
+    circle_attrs: dict[str, str] = {
+        "cx": f"{cx:.1f}",
+        "cy": f"{cy:.1f}",
+        "r": "14",
+        "fill": fill_col,
+        "stroke": stroke_col,
+        "stroke-width": "2.2",
+    }
+    if dash:
+        circle_attrs["stroke-dasharray"] = dash
+    _sub_el(robot_el, "circle", **circle_attrs)
+
+    if robot.availability is RobotAvailability.ASSIGNED:
+        _sub_el(
+            robot_el,
+            "circle",
+            cx=f"{cx:.1f}",
+            cy=f"{cy:.1f}",
+            r="10.5",
+            fill="none",
+            stroke=stroke_col,
+            **{"stroke-width": "1.2"},
+        )
+    elif robot.availability is RobotAvailability.FAILED:
+        _sub_el(
+            robot_el,
+            "line",
+            x1=f"{cx - 8:.1f}",
+            y1=f"{cy - 8:.1f}",
+            x2=f"{cx + 8:.1f}",
+            y2=f"{cy + 8:.1f}",
+            stroke=stroke_col,
+            **{"stroke-width": "1.6"},
+        )
+        _sub_el(
+            robot_el,
+            "line",
+            x1=f"{cx + 8:.1f}",
+            y1=f"{cy - 8:.1f}",
+            x2=f"{cx - 8:.1f}",
+            y2=f"{cy + 8:.1f}",
+            stroke=stroke_col,
+            **{"stroke-width": "1.6"},
+        )
+
+    _sub_el(
+        robot_el,
+        "text",
+        text=avail_code,
+        x=f"{cx:.1f}",
+        y=f"{cy + 3.0:.1f}",
+        fill="#0f172a",
+        **{
+            "font-family": "ui-monospace, Consolas, monospace",
+            "font-size": "8.5",
+            "font-weight": "700",
+            "text-anchor": "middle",
+        },
+    )
+    _sub_el(
+        robot_el,
+        "text",
+        text=robot.robot_id.root,
+        x=f"{left + cell_size / 2.0:.1f}",
+        y=f"{top + cell_size - 14:.1f}",
+        fill="#0f172a",
+        **{
+            "font-family": "ui-monospace, Consolas, monospace",
+            "font-size": "8.5",
+            "font-weight": "700",
+            "text-anchor": "middle",
+        },
+    )
+    bottom_label = f"B:{battery_pct}% H:{health_code}"
+    if robot.current_task_id is not None:
+        bottom_label = f"{bottom_label} {robot.current_task_id.root}"
+    _sub_el(
+        robot_el,
+        "text",
+        text=bottom_label,
+        x=f"{left + cell_size / 2.0:.1f}",
+        y=f"{top + cell_size - 4:.1f}",
+        fill="#334155",
+        **{
+            "font-family": "ui-monospace, Consolas, monospace",
+            "font-size": "7.5",
+            "text-anchor": "middle",
+        },
+    )
+
+
+def _compute_panel_height(snapshot: RuntimeWorldSnapshot | None) -> int:
+    if snapshot is None:
+        return BASE_PANEL_HEIGHT
+    return BASE_PANEL_HEIGHT + 120 + len(snapshot.task_states) * 16
+
+
+def _render_legend_and_summary(
     panel: ET.Element,
     *,
     panel_x: int,
     panel_y: int,
     warehouse_map: WarehouseMap,
+    snapshot: RuntimeWorldSnapshot | None,
 ) -> None:
+    panel_h = _compute_panel_height(snapshot)
     _sub_el(
         panel,
         "rect",
         x=str(panel_x),
         y=str(panel_y),
         width=str(SIDE_PANEL_WIDTH),
-        height=str(BASE_PANEL_HEIGHT),
+        height=str(panel_h),
         rx="6",
         fill="#f8fafc",
         stroke="#cbd5e1",
@@ -185,7 +408,7 @@ def _render_static_legend(
     _sub_el(
         panel,
         "text",
-        text="Warehouse Legend & Layout Summary",
+        text="Warehouse Legend & State Summary",
         x=str(panel_x + 14),
         y=str(panel_y + 24),
         fill="#0f172a",
@@ -201,8 +424,9 @@ def _render_static_legend(
         ("obstacle", "Static obstacle cell", "#cbd5e1", "#334155"),
         ("pickup", "Pickup station (P: triangle)", "#dbeafe", "#1d4ed8"),
         ("dropoff", "Drop-off station (D: square)", "#dcfce7", "#15803d"),
+        ("path", "Planned Path (4-connected waypoints)", "#0284c7", "#0284c7"),
     ]
-    row_y = panel_y + 44
+    row_y = panel_y + 42
     for kind, label, fill_col, stroke_col in entries:
         if kind == "pickup":
             pts = (
@@ -217,6 +441,17 @@ def _render_static_legend(
                 fill=fill_col,
                 stroke=stroke_col,
                 **{"stroke-width": "1.5"},
+            )
+        elif kind == "path":
+            _sub_el(
+                panel,
+                "line",
+                x1=str(panel_x + 14),
+                y1=str(row_y + 9),
+                x2=str(panel_x + 30),
+                y2=str(row_y + 9),
+                stroke=stroke_col,
+                **{"stroke-width": "2.6", "stroke-dasharray": "4,2"},
             )
         else:
             _sub_el(
@@ -239,10 +474,10 @@ def _render_static_legend(
             fill="#1e293b",
             **{"font-family": "system-ui, -apple-system, sans-serif", "font-size": "11"},
         )
-        row_y += 24
+        row_y += 22
 
     traversable_count = sum(1 for cell in warehouse_map.cells if cell.is_traversable)
-    summary_lines = (
+    summary_lines = [
         f"Map ID: {warehouse_map.map_id.root}",
         f"Dimensions: {warehouse_map.width} x {warehouse_map.height} "
         f"({len(warehouse_map.cells)} cells)",
@@ -250,8 +485,10 @@ def _render_static_legend(
         f"Pickup / Drop-off stations: {len(warehouse_map.pickup_stations)} / "
         f"{len(warehouse_map.drop_off_stations)}",
         "Coordinates: (0,0) top-left; x->East, y->South",
-    )
-    info_y = row_y + 16
+        "Avail: IDL ASN NAV BLK CHG FAIL OFF",
+        "Health: ok | deg | low | fail",
+    ]
+    info_y = row_y + 14
     for line in summary_lines:
         _sub_el(
             panel,
@@ -260,55 +497,148 @@ def _render_static_legend(
             x=str(panel_x + 14),
             y=str(info_y),
             fill="#334155",
-            **{"font-family": "ui-monospace, Consolas, monospace", "font-size": "10"},
+            **{"font-family": "ui-monospace, Consolas, monospace", "font-size": "9.5"},
+        )
+        info_y += 17
+
+    if snapshot is not None:
+        info_y += 8
+        _sub_el(
+            panel,
+            "text",
+            text=(
+                f"Runtime Tick {snapshot.sim_tick} | "
+                f"Robots: {len(snapshot.robots)} | Tasks: {len(snapshot.task_states)}"
+            ),
+            x=str(panel_x + 14),
+            y=str(info_y),
+            fill="#0f172a",
+            **{
+                "font-family": "system-ui, -apple-system, sans-serif",
+                "font-size": "11.5",
+                "font-weight": "700",
+            },
+        )
+        info_y += 16
+        _sub_el(
+            panel,
+            "text",
+            text="Snapshot view only (no fake routing/collision claim)",
+            x=str(panel_x + 14),
+            y=str(info_y),
+            fill="#64748b",
+            **{"font-family": "ui-monospace, Consolas, monospace", "font-size": "9"},
         )
         info_y += 18
 
+        tasks_group = _sub_el(panel, "g", id="task-summary")
+        if not snapshot.task_states:
+            _sub_el(
+                tasks_group,
+                "text",
+                text="(no tasks in scenario)",
+                x=str(panel_x + 14),
+                y=str(info_y),
+                fill="#64748b",
+                **{"font-family": "ui-monospace, Consolas, monospace", "font-size": "9.5"},
+            )
+        else:
+            for task in snapshot.iter_tasks():
+                owner = task.assigned_robot_id.root if task.assigned_robot_id is not None else "-"
+                _sub_el(
+                    tasks_group,
+                    "text",
+                    text=f"{task.task_id.root} | {task.status.value} | {owner}",
+                    x=str(panel_x + 14),
+                    y=str(info_y),
+                    fill="#1e293b",
+                    **{
+                        "font-family": "ui-monospace, Consolas, monospace",
+                        "font-size": "9.5",
+                        "data-task-id": task.task_id.root,
+                        "data-status": task.status.value,
+                        "data-assigned-robot": owner,
+                    },
+                )
+                info_y += 16
+
+
+def _resolve_render_inputs(
+    warehouse_map: WarehouseMap | None,
+    snapshot: RuntimeWorldSnapshot | None,
+) -> WarehouseMap:
+    if warehouse_map is None and snapshot is None:
+        msg = "Either warehouse_map or snapshot must be provided for SVG rendering."
+        raise VisualizationError(msg)
+    if (
+        warehouse_map is not None
+        and snapshot is not None
+        and snapshot.warehouse_map != warehouse_map
+    ):
+        msg = (
+            f"warehouse_map '{warehouse_map.map_id}' does not match "
+            f"snapshot.warehouse_map '{snapshot.warehouse_map.map_id}'."
+        )
+        raise VisualizationError(msg)
+    return warehouse_map if warehouse_map is not None else snapshot.warehouse_map  # type: ignore[union-attr]
+
 
 def render_warehouse_svg(
-    warehouse_map: WarehouseMap,
+    warehouse_map: WarehouseMap | None = None,
     *,
+    snapshot: RuntimeWorldSnapshot | None = None,
     cell_size: int = DEFAULT_CELL_SIZE,
 ) -> str:
-    """Render a deterministic, standards-compliant 2D SVG view of ``warehouse_map``."""
+    """Render a deterministic, standards-compliant 2D SVG view of a map or runtime snapshot."""
+    resolved_map = _resolve_render_inputs(warehouse_map, snapshot)
     validated_size = _validate_cell_size(cell_size)
 
-    grid_w = warehouse_map.width * validated_size
-    grid_h = warehouse_map.height * validated_size
+    grid_w = resolved_map.width * validated_size
+    grid_h = resolved_map.height * validated_size
     panel_x = GRID_ORIGIN_X + grid_w + SIDE_PANEL_GAP
+    panel_h = _compute_panel_height(snapshot)
     svg_w = panel_x + SIDE_PANEL_WIDTH + RIGHT_MARGIN
     svg_h = max(
         GRID_ORIGIN_Y + grid_h + BOTTOM_MARGIN,
-        GRID_ORIGIN_Y + BASE_PANEL_HEIGHT + BOTTOM_MARGIN,
+        GRID_ORIGIN_Y + panel_h + BOTTOM_MARGIN,
     )
 
-    root = ET.Element(
-        "svg",
-        attrib={
-            "xmlns": _SVG_NS,
-            "version": "1.1",
-            "width": str(svg_w),
-            "height": str(svg_h),
-            "viewBox": f"0 0 {svg_w} {svg_h}",
-            "data-map-id": warehouse_map.map_id.root,
-            "data-map-width": str(warehouse_map.width),
-            "data-map-height": str(warehouse_map.height),
-        },
-    )
+    root_attrib: dict[str, str] = {
+        "xmlns": _SVG_NS,
+        "version": "1.1",
+        "width": str(svg_w),
+        "height": str(svg_h),
+        "viewBox": f"0 0 {svg_w} {svg_h}",
+        "data-map-id": resolved_map.map_id.root,
+        "data-map-width": str(resolved_map.width),
+        "data-map-height": str(resolved_map.height),
+    }
+    if snapshot is not None:
+        root_attrib["data-sim-tick"] = str(snapshot.sim_tick)
+        root_attrib["data-robot-count"] = str(len(snapshot.robots))
+        root_attrib["data-task-count"] = str(len(snapshot.task_states))
+
+    root = ET.Element("svg", attrib=root_attrib)
     _sub_el(
         root,
         "title",
-        text=f"EdgeFleet Warehouse {warehouse_map.map_id.root} "
-        f"({warehouse_map.width}x{warehouse_map.height})",
+        text=f"EdgeFleet Warehouse {resolved_map.map_id.root} "
+        f"({resolved_map.width}x{resolved_map.height})",
+    )
+    runtime_desc = (
+        f" Runtime tick={snapshot.sim_tick}, robots={len(snapshot.robots)}, "
+        f"tasks={len(snapshot.task_states)}."
+        if snapshot is not None
+        else " Static warehouse layout."
     )
     _sub_el(
         root,
         "desc",
         text=(
-            f"2D grid representation of warehouse {warehouse_map.map_id.root} "
-            f"with ADR-002 top-left (0,0) coordinates, {len(warehouse_map.static_obstacles)} "
-            f"obstacles, {len(warehouse_map.pickup_stations)} pickup stations, and "
-            f"{len(warehouse_map.drop_off_stations)} drop-off stations."
+            f"2D grid representation of warehouse {resolved_map.map_id.root} "
+            f"with ADR-002 top-left (0,0) coordinates, {len(resolved_map.static_obstacles)} "
+            f"obstacles, {len(resolved_map.pickup_stations)} pickup stations, and "
+            f"{len(resolved_map.drop_off_stations)} drop-off stations.{runtime_desc}"
         ),
     )
     _add_defs(root)
@@ -327,7 +657,7 @@ def render_warehouse_svg(
     _sub_el(
         header,
         "text",
-        text=f"EdgeFleet Warehouse Debug View — {warehouse_map.map_id.root}",
+        text=f"EdgeFleet Warehouse Debug View — {resolved_map.map_id.root}",
         x=str(GRID_ORIGIN_X),
         y="28",
         fill="#0f172a",
@@ -337,13 +667,22 @@ def render_warehouse_svg(
             "font-weight": "700",
         },
     )
+    header_sub = (
+        (
+            f"Grid {resolved_map.width}x{resolved_map.height} | "
+            f"tick={snapshot.sim_tick} | robots={len(snapshot.robots)} | "
+            f"tasks={len(snapshot.task_states)} | ADR-002 origin (0,0) top-left"
+        )
+        if snapshot is not None
+        else (
+            f"Grid {resolved_map.width}x{resolved_map.height} | "
+            "Static warehouse map | ADR-002 origin (0,0) top-left"
+        )
+    )
     _sub_el(
         header,
         "text",
-        text=(
-            f"Grid {warehouse_map.width}x{warehouse_map.height} | "
-            "Static warehouse map | ADR-002 origin (0,0) top-left"
-        ),
+        text=header_sub,
         x=str(GRID_ORIGIN_X),
         y="46",
         fill="#475569",
@@ -351,7 +690,7 @@ def render_warehouse_svg(
     )
 
     axes = _sub_el(root, "g", id="axes")
-    for x in range(warehouse_map.width):
+    for x in range(resolved_map.width):
         col_x = GRID_ORIGIN_X + x * validated_size + validated_size / 2.0
         _sub_el(
             axes,
@@ -366,7 +705,7 @@ def render_warehouse_svg(
                 "text-anchor": "middle",
             },
         )
-    for y in range(warehouse_map.height):
+    for y in range(resolved_map.height):
         row_y = GRID_ORIGIN_Y + y * validated_size + validated_size / 2.0 + 4.0
         _sub_el(
             axes,
@@ -383,7 +722,7 @@ def render_warehouse_svg(
         )
 
     grid_group = _sub_el(root, "g", id="warehouse-grid")
-    ordered_cells = sorted(warehouse_map.cells, key=lambda c: (c.coord.y, c.coord.x))
+    ordered_cells = sorted(resolved_map.cells, key=lambda c: (c.coord.y, c.coord.x))
     for cell in ordered_cells:
         left, top = grid_cell_top_left(cell.coord, cell_size=validated_size)
         is_obs = cell.kind is CellKind.OBSTACLE
@@ -407,7 +746,7 @@ def render_warehouse_svg(
 
     obstacles_group = _sub_el(root, "g", id="static-obstacles")
     ordered_obstacles = sorted(
-        warehouse_map.static_obstacles,
+        resolved_map.static_obstacles,
         key=lambda o: (o.position.y, o.position.x, o.obstacle_id),
     )
     for obstacle in ordered_obstacles:
@@ -461,18 +800,27 @@ def render_warehouse_svg(
 
     stations_group = _sub_el(root, "g", id="stations")
     ordered_stations = [
-        *sorted(warehouse_map.pickup_stations, key=lambda s: s.station_id),
-        *sorted(warehouse_map.drop_off_stations, key=lambda s: s.station_id),
+        *sorted(resolved_map.pickup_stations, key=lambda s: s.station_id),
+        *sorted(resolved_map.drop_off_stations, key=lambda s: s.station_id),
     ]
     for station in ordered_stations:
         _render_station(stations_group, station, cell_size=validated_size)
 
+    if snapshot is not None:
+        paths_group = _sub_el(root, "g", id="robot-paths")
+        _render_robot_paths(paths_group, snapshot, cell_size=validated_size)
+
+        robots_group = _sub_el(root, "g", id="robots")
+        for robot in snapshot.iter_robots():
+            _render_robot(robots_group, robot, cell_size=validated_size)
+
     panel_group = _sub_el(root, "g", id="legend-and-summary")
-    _render_static_legend(
+    _render_legend_and_summary(
         panel_group,
         panel_x=panel_x,
         panel_y=GRID_ORIGIN_Y,
-        warehouse_map=warehouse_map,
+        warehouse_map=resolved_map,
+        snapshot=snapshot,
     )
 
     ET.indent(root, space="  ")
@@ -482,12 +830,13 @@ def render_warehouse_svg(
 
 def save_warehouse_svg(
     output_path: str | os.PathLike[str],
-    warehouse_map: WarehouseMap,
+    warehouse_map: WarehouseMap | None = None,
     *,
+    snapshot: RuntimeWorldSnapshot | None = None,
     cell_size: int = DEFAULT_CELL_SIZE,
     create_parents: bool = True,
 ) -> Path:
-    """Render ``warehouse_map`` to SVG and atomically write UTF-8 bytes to ``output_path``."""
+    """Render map/snapshot to SVG and atomically write UTF-8 bytes to ``output_path``."""
     raw_str = os.fspath(output_path)
     if not raw_str.strip():
         msg = "output_path must not be empty."
@@ -498,7 +847,11 @@ def save_warehouse_svg(
         msg = f"output_path '{target}' is an existing directory."
         raise VisualizationError(msg)
 
-    svg_text = render_warehouse_svg(warehouse_map, cell_size=cell_size)
+    svg_text = render_warehouse_svg(
+        warehouse_map,
+        snapshot=snapshot,
+        cell_size=cell_size,
+    )
 
     parent = target.parent
     try:

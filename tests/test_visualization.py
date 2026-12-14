@@ -8,7 +8,10 @@ from pathlib import Path
 import pytest
 
 from edgefleet.domain.geometry import GridCoord
-from edgefleet.domain.identifiers import MapId, ObstacleId, StationId
+from edgefleet.domain.identifiers import MapId, ObstacleId, RobotId, ScenarioId, StationId, TaskId
+from edgefleet.domain.navigation import Path as GridPath
+from edgefleet.domain.robot import RobotAvailability, RobotHealthStatus
+from edgefleet.domain.task import TaskStatus
 from edgefleet.domain.warehouse import (
     Cell,
     CellKind,
@@ -18,6 +21,8 @@ from edgefleet.domain.warehouse import (
     WarehouseMap,
 )
 from edgefleet.maps import load_map_from_file
+from edgefleet.scenarios import ScenarioConfig, generate_scenario
+from edgefleet.simulation import RobotStateUpdate, RuntimeWorldState
 from edgefleet.visualization import (
     VisualizationError,
     grid_cell_center,
@@ -117,3 +122,104 @@ def test_render_xml_escaping_and_atomic_file_saving(tmp_path: Path) -> None:
         save_warehouse_svg(tmp_path / "missing_dir" / "out.svg", special_map, create_parents=False)
     with pytest.raises(VisualizationError, match="existing directory"):
         save_warehouse_svg(tmp_path, special_map)
+
+
+def test_render_runtime_snapshot_robots_paths_and_task_summary(tmp_path: Path) -> None:
+    warehouse = load_map_from_file(EXAMPLE_MAP_PATH)
+    scenario = generate_scenario(
+        warehouse,
+        ScenarioConfig(scenario_id=ScenarioId("viz-runtime"), seed=42, robot_count=3, task_count=3),
+    )
+    world = RuntimeWorldState.from_scenario(scenario)
+    r1, r2, r3 = RobotId("robot-01"), RobotId("robot-02"), RobotId("robot-03")
+    t1, t2 = TaskId("task-01"), TaskId("task-02")
+
+    world.assign_task(t1, robot_id=r1, at_tick=0)
+    world.transition_task(t1, target_status=TaskStatus.ACCEPTED, at_tick=1)
+    world.transition_task(t1, target_status=TaskStatus.IN_PROGRESS, at_tick=2)
+    world.assign_task(t2, robot_id=r2, at_tick=2)
+
+    p1 = GridPath(
+        waypoints=(
+            world.get_robot(r1).position,
+            GridCoord(x=3, y=1),
+            GridCoord(x=4, y=1),
+        ),
+        total_cost=2.0,
+    )
+    world.apply_state_updates(
+        (
+            RobotStateUpdate(
+                robot_id=r1,
+                current_path=p1,
+                battery_level=65.0,
+                health=RobotHealthStatus.LOW_BATTERY,
+            ),
+            RobotStateUpdate(
+                robot_id=r2,
+                availability=RobotAvailability.CHARGING,
+                battery_level=30.0,
+                health=RobotHealthStatus.DEGRADED,
+            ),
+            RobotStateUpdate(
+                robot_id=r3,
+                availability=RobotAvailability.FAILED,
+                battery_level=0.0,
+                health=RobotHealthStatus.FAILED,
+            ),
+        ),
+        updated_at_tick=3,
+    )
+
+    snap_before = world.snapshot.model_dump()
+    svg_text = render_warehouse_svg(snapshot=world.snapshot)
+    assert world.snapshot.model_dump() == snap_before
+
+    root = ET.fromstring(svg_text)
+    assert root.attrib["data-sim-tick"] == "0"
+    assert root.attrib["data-robot-count"] == "3"
+    assert root.attrib["data-task-count"] == "3"
+
+    # Paths must be rendered before robots in XML document order, and empty paths skipped.
+    group_ids = [el.attrib["id"] for el in root if el.tag == f"{SVG_NS}g" and "id" in el.attrib]
+    assert group_ids.index("robot-paths") < group_ids.index("robots")
+
+    polylines = root.findall(f".//{SVG_NS}g[@id='robot-paths']/{SVG_NS}g")
+    assert len(polylines) == 1
+    assert polylines[0].attrib["id"] == "path-robot-01"
+    polyline = polylines[0].find(f"{SVG_NS}polyline")
+    assert polyline is not None
+    expected_points = " ".join(
+        f"{x:.1f},{y:.1f}" for x, y in (grid_cell_center(wp) for wp in p1.waypoints)
+    )
+    assert polyline.attrib["points"] == expected_points
+
+    robot_nodes = root.findall(f".//{SVG_NS}g[@id='robots']/{SVG_NS}g")
+    assert [n.attrib["data-robot-id"] for n in robot_nodes] == ["robot-01", "robot-02", "robot-03"]
+    assert robot_nodes[0].attrib["data-availability"] == "navigating"
+    assert robot_nodes[0].attrib["data-health"] == "low_battery"
+    assert robot_nodes[0].attrib["data-task-id"] == "task-01"
+    assert robot_nodes[1].attrib["data-availability"] == "charging"
+    assert robot_nodes[2].attrib["data-availability"] == "failed"
+
+    task_rows = root.findall(f".//{SVG_NS}g[@id='task-summary']/{SVG_NS}text")
+    assert [(r.attrib["data-task-id"], r.attrib["data-status"]) for r in task_rows] == [
+        ("task-01", "in_progress"),
+        ("task-02", "assigned"),
+        ("task-03", "created"),
+    ]
+
+    # Map/snapshot mismatch rejected.
+    other_map = WarehouseMap(
+        map_id=MapId("other-2x2"),
+        width=2,
+        height=2,
+        cells=tuple(Cell(coord=GridCoord(x=x, y=y)) for y in range(2) for x in range(2)),
+    )
+    with pytest.raises(VisualizationError, match="does not match"):
+        render_warehouse_svg(other_map, snapshot=world.snapshot)
+    with pytest.raises(VisualizationError, match="Either warehouse_map or snapshot"):
+        render_warehouse_svg()
+
+    out_path = save_warehouse_svg(tmp_path / "runtime.svg", snapshot=world.snapshot)
+    assert out_path.read_text(encoding="utf-8") == svg_text
