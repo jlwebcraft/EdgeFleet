@@ -176,3 +176,46 @@ def test_cli_cross_process_determinism_across_hash_seeds() -> None:
     parsed = json.loads(cli_outputs[0])
     assert parsed["completed_steps"] == 6
     assert parsed["final_tick"] == 6
+
+
+def test_cli_render_cross_process_determinism(tmp_path: Path) -> None:
+    hash_seeds = ("1", "42", "999")
+    rendered_bytes: list[bytes] = []
+    for hash_seed in hash_seeds:
+        svg_file = tmp_path / f"render_{hash_seed}.svg"
+        env = dict(os.environ)
+        env["PYTHONHASHSEED"] = hash_seed
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "edgefleet",
+                "render",
+                "--map",
+                EXAMPLE_MAP,
+                "--output",
+                str(svg_file),
+                "--scenario-id",
+                "hashseed-viz",
+                "--seed",
+                "42",
+                "--robots",
+                "3",
+                "--tasks",
+                "4",
+                "--ticks",
+                "2",
+                "--compact",
+            ],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode == 0, f"Render PYTHONHASHSEED={hash_seed} failed: {proc.stderr}"
+        rendered_bytes.append(svg_file.read_bytes())
+
+    assert len(set(rendered_bytes)) == 1
+    assert str(tmp_path).encode("utf-8") not in rendered_bytes[0]
