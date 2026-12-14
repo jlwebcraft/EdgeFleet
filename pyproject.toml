@@ -12,6 +12,9 @@ dependencies = [
     "pydantic>=2.10,<3.0",
 ]
 
+[project.scripts]
+edgefleet = "edgefleet.cli:main"
+
 [project.optional-dependencies]
 dev = [
     "mypy>=1.14,<2.0",
