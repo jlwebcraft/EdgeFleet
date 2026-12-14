@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ast
+import inspect
 import math
 
 import pytest
 from pydantic import ValidationError
 
+import edgefleet.simulation.clock as clock_module
+import edgefleet.simulation.events as events_module
 from edgefleet.domain.timing import SimulationTimeContract
 from edgefleet.simulation.clock import ClockError, SimulationClock, validate_strict_tick
 
@@ -54,3 +58,13 @@ def test_clock_optional_duration_metadata_and_validation() -> None:
     for bad_dur in (0.0, -1.0, math.nan, math.inf, True):
         with pytest.raises(ValidationError):
             SimulationTimeContract(tick_duration_s=bad_dur)
+
+    forbidden = {"time", "datetime", "random"}
+    for mod in (clock_module, events_module):
+        tree = ast.parse(inspect.getsource(mod))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    assert alias.name.split(".")[0] not in forbidden
+            elif isinstance(node, ast.ImportFrom) and node.module is not None:
+                assert node.module.split(".")[0] not in forbidden

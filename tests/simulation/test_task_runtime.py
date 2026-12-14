@@ -518,3 +518,49 @@ def test_task_lifecycle_determinism_and_no_wall_clock_imports() -> None:
                     assert alias.name.split(".")[0] not in forbidden
             elif isinstance(node, ast.ImportFrom) and node.module is not None:
                 assert node.module.split(".")[0] not in forbidden
+
+
+def test_task_transition_command_validation_and_multi_task_batch_atomicity() -> None:
+    for bad_payload in (
+        {"task_id": TaskId("t1"), "target_status": TaskStatus.ASSIGNED, "at_tick": -1},
+        {"task_id": TaskId("t1"), "target_status": TaskStatus.ASSIGNED, "at_tick": True},
+        {"task_id": TaskId("t1"), "target_status": TaskStatus.ASSIGNED, "at_tick": None},
+        {"task_id": TaskId("t1"), "target_status": TaskStatus.ASSIGNED, "ownership_epoch": -1},
+    ):
+        with pytest.raises(ValidationError):
+            TaskTransitionCommand.model_validate(bad_payload)
+
+    warehouse_map = _build_map()
+    scenario = generate_scenario(
+        warehouse_map,
+        ScenarioConfig(scenario_id=ScenarioId("multi-batch"), seed=8, robot_count=2, task_count=2),
+    )
+    world = RuntimeWorldState.from_scenario(scenario)
+    r1, r2 = RobotId("robot-01"), RobotId("robot-02")
+    t1, t2 = TaskId("task-01"), TaskId("task-02")
+
+    world.assign_task(t1, robot_id=r1, at_tick=0)
+    world.transition_task(t1, target_status=TaskStatus.ACCEPTED, at_tick=1)
+    world.transition_task(t1, target_status=TaskStatus.IN_PROGRESS, at_tick=2)
+
+    # Atomically complete task-01 on robot-01 while assigning task-02 to robot-02.
+    batch_res = world.apply_task_transitions(
+        (
+            TaskTransitionCommand.from_args(
+                task_id=t1,
+                target_status=TaskStatus.COMPLETED,
+                at_tick=3,
+            ),
+            TaskTransitionCommand.from_args(
+                task_id=t2,
+                target_status=TaskStatus.ASSIGNED,
+                assigned_robot_id=r2,
+                at_tick=3,
+            ),
+        )
+    )
+    assert len(batch_res.events) == 2
+    assert world.get_task(t1).status is TaskStatus.COMPLETED
+    assert world.get_robot(r1).current_task_id is None
+    assert world.get_task(t2).status is TaskStatus.ASSIGNED
+    assert world.get_robot(r2).current_task_id == t2

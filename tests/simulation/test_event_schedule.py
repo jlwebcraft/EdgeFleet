@@ -6,6 +6,7 @@ import pytest
 
 from edgefleet.domain.events import EventCategory
 from edgefleet.domain.identifiers import EventId, RobotId, TaskId
+from edgefleet.simulation.clock import ClockError
 from edgefleet.simulation.events import (
     EventScheduleQueue,
     EventSchedulingError,
@@ -83,3 +84,12 @@ def test_past_tick_and_duplicate_event_ids_rejected() -> None:
     queue.schedule(valid, current_tick=3)
     with pytest.raises(EventSchedulingError, match="Duplicate"):
         queue.schedule(valid, current_tick=3)
+
+    # Popping tick 4 leaves no pending events at tick 4; invalid ticks fail strictly.
+    assert [e.event_id for e in queue.pop_for_tick(4)] == [EventId("evt-dup")]
+    assert queue.pending_for_tick(4) == ()
+    for bad_tick in (-1, True):
+        with pytest.raises(ClockError):
+            queue.pending_for_tick(bad_tick)
+        with pytest.raises(ClockError):
+            queue.pop_for_tick(bad_tick)

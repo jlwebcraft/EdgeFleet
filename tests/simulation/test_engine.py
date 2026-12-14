@@ -525,3 +525,174 @@ def test_repeatability_and_global_random_state_isolation() -> None:
     assert random.getstate() == before_rng
     assert run1 == run2
     assert trace1 == trace2
+
+
+def test_stage1_to_stage4_failure_boundaries_preserve_clock_and_world() -> None:
+    trace: list[str] = []
+
+    # Stage 1: scheduled event without an EventInjector fails before state changes.
+    world_no_inj = _RecordingWorld(trace)
+    eng_no_inj = SimulationEngine(
+        world_provider=world_no_inj,
+        proposal_validator=_RejectSecondValidator(trace),
+        state_applicator=world_no_inj,
+    )
+    eng_no_inj.schedule_event(
+        ScheduledEvent(
+            event_id=EventId("evt-no-inj"),
+            scheduled_tick=0,
+            category=EventCategory.SIMULATION_STARTED,
+        )
+    )
+    with pytest.raises(SimulationStepError) as no_inj_exc:
+        eng_no_inj.step()
+    assert no_inj_exc.value.stage is SimulationStage.EVENT_INJECTION
+    assert eng_no_inj.current_tick == 0
+    assert world_no_inj.tick_count == 0
+
+    # Stage 1: failing EventInjector leaves clock and world unchanged.
+    class _FailingInjector:
+        def inject_events(
+            self,
+            tick: int,
+            events: tuple[ScheduledEvent, ...],
+        ) -> tuple[EventDraft, ...]:
+            _ = (tick, events)
+            raise RuntimeError("injector boom")
+
+    eng_inj_fail = SimulationEngine(
+        world_provider=world_no_inj,
+        proposal_validator=_RejectSecondValidator(trace),
+        state_applicator=world_no_inj,
+        event_injector=_FailingInjector(),
+    )
+    with pytest.raises(SimulationStepError) as inj_exc:
+        eng_inj_fail.step()
+    assert inj_exc.value.stage is SimulationStage.EVENT_INJECTION
+    assert eng_inj_fail.current_tick == 0
+    assert world_no_inj.tick_count == 0
+
+    # Stage 2: failing MessageDeliverer, wrong deliver_tick, and unregistered recipient.
+    world_msg = _RecordingWorld(trace)
+    eng_msg_fail = SimulationEngine(
+        world_provider=world_msg,
+        proposal_validator=_RejectSecondValidator(trace),
+        state_applicator=world_msg,
+        message_deliverer=_RecordingDeliverer(trace, fail=True),
+    )
+    with pytest.raises(SimulationStepError) as msg_exc:
+        eng_msg_fail.step()
+    assert msg_exc.value.stage is SimulationStage.MESSAGE_DELIVERY
+    assert eng_msg_fail.current_tick == 0
+
+    future_msg = DeliveredMessage(
+        recipient_id=RobotId("robot-01"),
+        deliver_tick=2,
+        envelope=MessageEnvelope(
+            message_id=MessageId("m-wrong-tick"),
+            sender_id=RobotId("robot-02"),
+            sim_tick=0,
+            sequence_number=0,
+            expires_at_tick=5,
+            message_type=MessageType.STATE,
+            payload={},
+        ),
+    )
+
+    class _WrongTickDeliverer:
+        def deliver_messages(
+            self,
+            tick: int,
+            registered_robots: tuple[RobotId, ...],
+        ) -> tuple[DeliveredMessage, ...]:
+            _ = (tick, registered_robots)
+            return (future_msg,)
+
+    eng_wrong_tick = SimulationEngine(
+        world_provider=world_msg,
+        proposal_validator=_RejectSecondValidator(trace),
+        state_applicator=world_msg,
+        agents=(_RecordingAgent(RobotId("robot-01"), trace),),
+        message_deliverer=_WrongTickDeliverer(),
+    )
+    with pytest.raises(SimulationStepError) as wt_exc:
+        eng_wrong_tick.step()
+    assert wt_exc.value.stage is SimulationStage.MESSAGE_DELIVERY
+    assert eng_wrong_tick.current_tick == 0
+
+    unreg_msg = DeliveredMessage(
+        recipient_id=RobotId("ghost-robot"),
+        deliver_tick=1,
+        envelope=MessageEnvelope(
+            message_id=MessageId("m-unreg"),
+            sender_id=RobotId("robot-01"),
+            sim_tick=0,
+            sequence_number=0,
+            expires_at_tick=5,
+            message_type=MessageType.STATE,
+            payload={},
+        ),
+    )
+    eng_unreg = SimulationEngine(
+        world_provider=world_msg,
+        proposal_validator=_RejectSecondValidator(trace),
+        state_applicator=world_msg,
+        agents=(_RecordingAgent(RobotId("robot-01"), trace),),
+        message_deliverer=_RecordingDeliverer(trace, [unreg_msg]),
+    )
+    eng_unreg.step()
+    with pytest.raises(SimulationStepError) as unreg_exc:
+        eng_unreg.step()
+    assert unreg_exc.value.stage is SimulationStage.MESSAGE_DELIVERY
+    assert eng_unreg.current_tick == 1
+
+    # Stage 3: spoofed robot_id rejected before Stage 4/5.
+    spoof_world = _RecordingWorld(trace)
+    spoof_agent = _RecordingAgent(RobotId("robot-01"), trace, spoof_id=RobotId("robot-99"))
+    eng_spoof = SimulationEngine(
+        world_provider=spoof_world,
+        proposal_validator=_RejectSecondValidator(trace),
+        state_applicator=spoof_world,
+        agents=(spoof_agent,),
+    )
+    with pytest.raises(SimulationStepError) as spoof_exc:
+        eng_spoof.step()
+    assert spoof_exc.value.stage is SimulationStage.AGENT_DECISIONS
+    assert eng_spoof.current_tick == 0
+    assert spoof_world.tick_count == 0
+
+    # Stage 4: raising validator or bad partition leaves Stage 5 untouched and clock at 0.
+    class _BrokenValidator:
+        def __init__(self, mode: str) -> None:
+            self.mode = mode
+
+        def validate_proposals(
+            self,
+            tick: int,
+            snapshot: WorldSnapshot,
+            proposals: tuple[ProposedAction, ...],
+        ) -> ProposalValidationReport:
+            _ = (tick, snapshot)
+            if self.mode == "raise":
+                raise RuntimeError("validator crash")
+            if self.mode == "overlap":
+                return ProposalValidationReport(
+                    accepted_actions=proposals,
+                    rejected_actions=(RejectedAction(action=proposals[0], reason="dup"),),
+                )
+            return ProposalValidationReport(accepted_actions=(), rejected_actions=())
+
+    for bad_mode in ("raise", "overlap", "omit"):
+        val_world = _RecordingWorld(trace)
+        eng_bad_val = SimulationEngine(
+            world_provider=val_world,
+            proposal_validator=_BrokenValidator(bad_mode),
+            state_applicator=val_world,
+            agents=(_RecordingAgent(RobotId("robot-01"), trace),),
+        )
+        with pytest.raises(SimulationStepError) as val_exc:
+            eng_bad_val.step()
+        assert val_exc.value.stage is SimulationStage.PROPOSAL_VALIDATION
+        assert eng_bad_val.current_tick == 0
+        assert val_world.tick_count == 0
+        assert val_world.applied_history == []
