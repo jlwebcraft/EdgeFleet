@@ -133,6 +133,15 @@ Run all quality checks using the isolated `.venv` Python interpreter so globally
 - **Tests (all packaging & config tests):** `.\.venv\Scripts\python.exe -m pytest -ra`
 - **Dependency integrity:** `.\.venv\Scripts\python.exe -m pip check`
 
+### Bootstrap Simulator CLI (Phase 2)
+
+A deterministic Phase 2 bootstrap runner and CLI (`edgefleet` / `python -m edgefleet`) exercise map validation, seeded scenario generation, runtime world initialization, and clock progression without autonomous agent movement or task allocation yet (Phases 3–7). See [docs/RUNNER_CLI.md](docs/RUNNER_CLI.md) for commands, flags, JSON output, and limitations.
+
+```powershell
+.\.venv\Scripts\edgefleet.exe validate-map --map examples/maps/warehouse_5x4.json
+.\.venv\Scripts\edgefleet.exe run --map examples/maps/warehouse_5x4.json --scenario-id demo-warehouse --seed 42 --robots 3 --tasks 4 --ticks 10
+```
+
 ### Continuous Integration
 
 EdgeFleet uses [EdgeFleet CI](.github/workflows/ci.yml) on GitHub Actions to verify that every push to `main` and pull request targeting `main` (plus manual `workflow_dispatch` runs) preserves dependency reproducibility and passes all quality gates across the supported compatibility matrix before merge:

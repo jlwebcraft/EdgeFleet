@@ -20,4 +20,5 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [SIMULATION_ENGINE.md](SIMULATION_ENGINE.md) | SimulationClock, event queue, and six-stage execution loop | Present | 2.5 |
 | [ROBOT_RUNTIME_STATE.md](ROBOT_RUNTIME_STATE.md) | Robot runtime initialization, immutable world snapshot, and atomic updates | Present | 2.6 |
 | [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md) | Task lifecycle transition table, cross-entity consistency, and Stage 6 events | Present | 2.7 |
+| [RUNNER_CLI.md](RUNNER_CLI.md) | Phase 2 bootstrap scenario runner, CLI flags, JSON schema, and limitations | Present | 2.8 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |
