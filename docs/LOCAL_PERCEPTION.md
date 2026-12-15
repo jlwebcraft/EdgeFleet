@@ -81,7 +81,7 @@ Each `PerceivedCell` carries one explicit occupancy state:
 - `CellOccupancyStatus.OCCUPIED_BY_ROBOT`: traversable cell occupied by another nearby robot (`occupant_robot_id` set).
 - `CellOccupancyStatus.SELF`: traversable cell occupied by `observer_id` (`occupant_robot_id == observer_id`).
 
-Contradictory occupancy (two robots on the same cell, a robot or observer placed on a static obstacle, or observer position contradicting serialized robot position) raises `PerceptionError` immediately without silently picking a winner.
+Contradictory occupancy (two robots on the same cell, a robot or observer placed on a static obstacle, missing or duplicate observer records in `WorldSnapshot['robots']`, or observer position contradicting serialized robot position) raises `PerceptionError` immediately without silently picking a winner. Occupancy consistency—including unique `SELF` placement at `observer_position`, 1:1 correspondence between `OCCUPIED_BY_ROBOT` cells and `nearby_robots`, and 1:1 identity/position correspondence between obstacle cells and `nearby_obstacles`—is enforced at both `build_local_perception()` construction and `LocalPerception` model validation.
 
 ---
 
@@ -93,7 +93,8 @@ Contradictory occupancy (two robots on the same cell, a robot or observer placed
 2. Checks `WorldSnapshot.state['sim_tick']` consistency when present.
 3. Reconstructs and validates `"warehouse_map"` bounds, full grid coverage, obstacle 1:1 consistency, and station placement without exposing mutable or authoritative map objects.
 4. Validates `"robots"` existence, uniqueness of `RobotId`, bounds, non-obstacle placement, and absence of multi-robot coordinate collisions.
-5. Clips cells, static obstacles, stations, and peer robots deterministically by Manhattan distance and canonical ordering without mutating `snapshot`.
+5. Requires `observer_id` to exist exactly once in `"robots"` and verifies its authoritative serialized position matches `observer_position` (raising `PerceptionError` if absent or mismatched).
+6. Clips cells, static obstacles, stations, and peer robots deterministically by Manhattan distance and canonical ordering without mutating `snapshot`.
 
 ---
 

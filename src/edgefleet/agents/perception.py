@@ -197,7 +197,9 @@ class LocalPerception(BaseModel):
             raise ValueError(msg)
 
         cells_by_coord: dict[GridCoord, PerceivedCell] = {}
-        expected_obstacle_coords: set[GridCoord] = set()
+        obstacle_cells_by_coord: dict[GridCoord, StaticObstacle] = {}
+        self_cells: list[PerceivedCell] = []
+        occupied_robot_cells: dict[GridCoord, PerceivedCell] = {}
         for cell in self.perceived_cells:
             if not (0 <= cell.coord.x < self.map_width and 0 <= cell.coord.y < self.map_height):
                 msg = (
@@ -216,33 +218,59 @@ class LocalPerception(BaseModel):
                 raise ValueError(msg)
             cells_by_coord[cell.coord] = cell
             if cell.kind is CellKind.OBSTACLE:
-                expected_obstacle_coords.add(cell.coord)
+                if cell.static_obstacle is None:
+                    msg = (
+                        f"Obstacle PerceivedCell at {cell.coord.as_tuple()} is missing "
+                        "static_obstacle metadata."
+                    )
+                    raise ValueError(msg)
+                obstacle_cells_by_coord[cell.coord] = cell.static_obstacle
+            if cell.occupancy is CellOccupancyStatus.SELF:
+                self_cells.append(cell)
+            elif cell.occupancy is CellOccupancyStatus.OCCUPIED_BY_ROBOT:
+                occupied_robot_cells[cell.coord] = cell
 
-        self_cell = cells_by_coord.get(self.observer_position)
-        if self_cell is None:
-            msg = "LocalPerception must include the observing robot's own position."
+        if len(self_cells) != 1:
+            msg = f"LocalPerception requires exactly one SELF cell, found {len(self_cells)}."
             raise ValueError(msg)
+        self_cell = self_cells[0]
         if (
-            self_cell.occupancy is not CellOccupancyStatus.SELF
+            self_cell.coord != self.observer_position
             or self_cell.occupant_robot_id != self.observer_id
         ):
             msg = (
-                f"Observer cell {self.observer_position.as_tuple()} must be marked SELF for "
-                f"'{self.observer_id}'."
+                f"Observer SELF cell {self_cell.coord.as_tuple()} "
+                f"(occupant={self_cell.occupant_robot_id!r}) must match "
+                f"observer_position={self.observer_position.as_tuple()} and "
+                f"observer_id={self.observer_id!r}."
             )
             raise ValueError(msg)
 
-        obstacle_coords_seen: set[GridCoord] = set()
+        nearby_obstacles_by_coord: dict[GridCoord, StaticObstacle] = {}
+        seen_obstacle_ids: set[object] = set()
         for obs in self.nearby_obstacles:
-            if obs.position in obstacle_coords_seen:
+            if obs.obstacle_id in seen_obstacle_ids:
+                msg = f"Duplicate nearby obstacle ID '{obs.obstacle_id}'."
+                raise ValueError(msg)
+            seen_obstacle_ids.add(obs.obstacle_id)
+            if obs.position in nearby_obstacles_by_coord:
                 msg = f"Duplicate nearby obstacle coordinate {obs.position.as_tuple()}."
                 raise ValueError(msg)
-            obstacle_coords_seen.add(obs.position)
-        if obstacle_coords_seen != expected_obstacle_coords:
+            nearby_obstacles_by_coord[obs.position] = obs
+
+        if set(nearby_obstacles_by_coord.keys()) != set(obstacle_cells_by_coord.keys()):
             msg = "nearby_obstacles must match perceived obstacle cells 1:1."
             raise ValueError(msg)
+        for coord, obs in nearby_obstacles_by_coord.items():
+            if obs != obstacle_cells_by_coord[coord]:
+                msg = (
+                    f"Nearby obstacle at {coord.as_tuple()} ({obs.obstacle_id}) contradicts "
+                    f"perceived obstacle cell ({obstacle_cells_by_coord[coord].obstacle_id})."
+                )
+                raise ValueError(msg)
 
         seen_robot_ids: set[RobotId] = set()
+        nearby_robots_by_coord: dict[GridCoord, PerceivedRobot] = {}
         for robot in self.nearby_robots:
             if robot.robot_id == self.observer_id:
                 msg = f"nearby_robots must exclude observer '{self.observer_id}'."
@@ -257,15 +285,30 @@ class LocalPerception(BaseModel):
                     f"perception_radius={self.perception_radius}."
                 )
                 raise ValueError(msg)
-            robot_cell = cells_by_coord.get(robot.position)
-            if (
-                robot_cell is None
-                or robot_cell.occupancy is not CellOccupancyStatus.OCCUPIED_BY_ROBOT
-                or robot_cell.occupant_robot_id != robot.robot_id
-            ):
+            if robot.position == self.observer_position:
                 msg = (
-                    f"Nearby robot '{robot.robot_id}' at {robot.position.as_tuple()} is not "
-                    "consistent with perceived_cells occupancy."
+                    f"Nearby robot '{robot.robot_id}' cannot occupy observer_position "
+                    f"{self.observer_position.as_tuple()}."
+                )
+                raise ValueError(msg)
+            if robot.position in nearby_robots_by_coord:
+                msg = (
+                    f"Duplicate nearby robot position {robot.position.as_tuple()} for "
+                    f"'{nearby_robots_by_coord[robot.position].robot_id}' and '{robot.robot_id}'."
+                )
+                raise ValueError(msg)
+            nearby_robots_by_coord[robot.position] = robot
+
+        if set(occupied_robot_cells.keys()) != set(nearby_robots_by_coord.keys()):
+            msg = "OCCUPIED_BY_ROBOT cells must correspond 1:1 with nearby_robots."
+            raise ValueError(msg)
+        for coord, robot_cell in occupied_robot_cells.items():
+            expected_robot = nearby_robots_by_coord[coord]
+            if robot_cell.occupant_robot_id != expected_robot.robot_id:
+                msg = (
+                    f"OCCUPIED_BY_ROBOT cell at {coord.as_tuple()} claims occupant "
+                    f"'{robot_cell.occupant_robot_id}', contradicting nearby_robots entry "
+                    f"'{expected_robot.robot_id}'."
                 )
                 raise ValueError(msg)
 
@@ -512,7 +555,13 @@ def build_local_perception(
 
     robots_by_id = _extract_robots(raw_state, warehouse_map=warehouse_map)
     recorded_self = robots_by_id.get(validated_observer_id)
-    if recorded_self is not None and recorded_self.position != validated_position:
+    if recorded_self is None:
+        msg = (
+            f"Observer '{validated_observer_id}' is missing from authoritative "
+            "WorldSnapshot['robots']."
+        )
+        raise PerceptionError(msg)
+    if recorded_self.position != validated_position:
         msg = (
             f"Observer '{validated_observer_id}' local position {validated_position.as_tuple()} "
             f"contradicts WorldSnapshot position {recorded_self.position.as_tuple()}."

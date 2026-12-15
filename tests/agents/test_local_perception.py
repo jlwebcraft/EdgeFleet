@@ -13,6 +13,8 @@ from edgefleet.agents import (
     AgentDecisionError,
     CellOccupancyStatus,
     LocalPerception,
+    PerceivedCell,
+    PerceivedRobot,
     PerceptionConfig,
     PerceptionError,
     RobotAgent,
@@ -344,8 +346,8 @@ def test_occupancy_classification_and_contradiction_rejection() -> None:
             snapshot=WorldSnapshot(sim_tick=0, state=FrozenJsonMap(obstacle_robot_state)),
         )
 
-    # Observer colliding with another robot's cell rejected.
-    with pytest.raises(PerceptionError, match="Contradictory occupancy"):
+    # Observer missing from snapshot rejected cleanly.
+    with pytest.raises(PerceptionError, match="missing from authoritative"):
         build_local_perception(
             observer_id=RobotId("robot-3"),
             observer_position=GridCoord(x=1, y=1),
@@ -532,3 +534,246 @@ def test_agent_policy_integration_determinism_and_reordered_input_invariance() -
     # Corrupt WorldSnapshot triggers AgentDecisionError cleanly on decide().
     with pytest.raises(AgentDecisionError, match="Local perception failed"):
         agent1.decide(WorldSnapshot(sim_tick=1, state={}), ())
+
+
+def test_observer_presence_and_position_enforcement() -> None:
+    warehouse_map = _make_warehouse_with_obstacles_and_stations()
+    observer = _make_robot("robot-1", x=1, y=2, updated_at_tick=3)
+    peer = _make_robot("robot-2", x=2, y=2, updated_at_tick=3)
+    runtime = RuntimeWorldSnapshot(sim_tick=3, warehouse_map=warehouse_map, robots=(observer, peer))
+    base_state = runtime.to_json_state().to_dict()
+
+    # 1. Observer exists and position matches: accepted.
+    accepted = build_local_perception(
+        observer_id=observer.robot_id,
+        observer_position=observer.position,
+        snapshot=_snapshot_from_runtime(runtime),
+    )
+    assert accepted.observer_id == observer.robot_id
+    assert accepted.occupancy_at(observer.position) is CellOccupancyStatus.SELF
+
+    # 2. Observer absent while other robots exist: rejected.
+    only_peer_state = dict(base_state, robots=[peer.model_dump(mode="json")])
+    with pytest.raises(PerceptionError, match="missing from authoritative"):
+        build_local_perception(
+            observer_id=observer.robot_id,
+            observer_position=observer.position,
+            snapshot=WorldSnapshot(sim_tick=3, state=FrozenJsonMap(only_peer_state)),
+        )
+
+    # 3. Empty robot collection: rejected.
+    empty_robots_state = dict(base_state, robots=[])
+    with pytest.raises(PerceptionError, match="missing from authoritative"):
+        build_local_perception(
+            observer_id=observer.robot_id,
+            observer_position=observer.position,
+            snapshot=WorldSnapshot(sim_tick=3, state=FrozenJsonMap(empty_robots_state)),
+        )
+
+    # 4. Observer exists but serialized position differs: rejected.
+    with pytest.raises(PerceptionError, match="contradicts WorldSnapshot position"):
+        build_local_perception(
+            observer_id=observer.robot_id,
+            observer_position=GridCoord(x=0, y=2),
+            snapshot=_snapshot_from_runtime(runtime),
+        )
+
+    # 5. Another robot occupies the observer's local position: rejected.
+    collision_state = dict(
+        base_state,
+        robots=[
+            _make_robot("robot-1", x=1, y=2, updated_at_tick=3).model_dump(mode="json"),
+            _make_robot("robot-2", x=1, y=2, updated_at_tick=3).model_dump(mode="json"),
+        ],
+    )
+    with pytest.raises(PerceptionError, match="Contradictory occupancy"):
+        build_local_perception(
+            observer_id=observer.robot_id,
+            observer_position=GridCoord(x=1, y=2),
+            snapshot=WorldSnapshot(sim_tick=3, state=FrozenJsonMap(collision_state)),
+        )
+
+    # 6. Duplicate observer IDs: rejected.
+    duplicate_observer_state = dict(
+        base_state,
+        robots=[
+            _make_robot("robot-1", x=1, y=2, updated_at_tick=3).model_dump(mode="json"),
+            _make_robot("robot-1", x=2, y=2, updated_at_tick=3).model_dump(mode="json"),
+        ],
+    )
+    with pytest.raises(PerceptionError, match="Duplicate RobotId"):
+        build_local_perception(
+            observer_id=observer.robot_id,
+            observer_position=GridCoord(x=1, y=2),
+            snapshot=WorldSnapshot(sim_tick=3, state=FrozenJsonMap(duplicate_observer_state)),
+        )
+
+
+def test_local_perception_model_occupancy_invariants() -> None:
+    map_id = MapId("model-invariants-map")
+    obs_pos = GridCoord(x=1, y=1)
+    peer_pos = GridCoord(x=2, y=1)
+    obstacle_pos = GridCoord(x=1, y=0)
+    free_pos = GridCoord(x=0, y=1)
+
+    obstacle_meta = StaticObstacle(
+        obstacle_id=ObstacleId("obs-wall"),
+        position=obstacle_pos,
+    )
+    peer_robot = PerceivedRobot(
+        robot_id=RobotId("robot-2"),
+        position=peer_pos,
+        availability=RobotAvailability.IDLE,
+        health=RobotHealthStatus.HEALTHY,
+        battery_level=90.0,
+        battery_capacity=100.0,
+        state_version=0,
+        updated_at_tick=1,
+    )
+
+    def _base_cells() -> dict[GridCoord, PerceivedCell]:
+        return {
+            obs_pos: PerceivedCell(
+                coord=obs_pos,
+                kind=CellKind.TRAVERSABLE,
+                is_traversable=True,
+                occupancy=CellOccupancyStatus.SELF,
+                occupant_robot_id=RobotId("robot-1"),
+            ),
+            peer_pos: PerceivedCell(
+                coord=peer_pos,
+                kind=CellKind.TRAVERSABLE,
+                is_traversable=True,
+                occupancy=CellOccupancyStatus.OCCUPIED_BY_ROBOT,
+                occupant_robot_id=RobotId("robot-2"),
+            ),
+            obstacle_pos: PerceivedCell(
+                coord=obstacle_pos,
+                kind=CellKind.OBSTACLE,
+                is_traversable=False,
+                static_obstacle=obstacle_meta,
+                occupancy=CellOccupancyStatus.STATIC_OBSTACLE,
+            ),
+            free_pos: PerceivedCell(
+                coord=free_pos,
+                kind=CellKind.TRAVERSABLE,
+                is_traversable=True,
+                occupancy=CellOccupancyStatus.FREE,
+            ),
+        }
+
+    def _build(
+        cells: tuple[PerceivedCell, ...],
+        *,
+        nearby_obstacles: tuple[StaticObstacle, ...] = (obstacle_meta,),
+        nearby_robots: tuple[PerceivedRobot, ...] = (peer_robot,),
+    ) -> LocalPerception:
+        return LocalPerception(
+            observer_id=RobotId("robot-1"),
+            observer_position=obs_pos,
+            sim_tick=1,
+            map_id=map_id,
+            map_width=4,
+            map_height=4,
+            perception_radius=2,
+            perceived_cells=cells,
+            nearby_obstacles=nearby_obstacles,
+            nearby_robots=nearby_robots,
+        )
+
+    # Sanity check: valid direct construction passes.
+    valid = _build(tuple(_base_cells().values()))
+    assert valid.observer_id == RobotId("robot-1")
+
+    # 1. Second SELF cell rejected.
+    c1 = _base_cells()
+    c1[free_pos] = PerceivedCell(
+        coord=free_pos,
+        kind=CellKind.TRAVERSABLE,
+        is_traversable=True,
+        occupancy=CellOccupancyStatus.SELF,
+        occupant_robot_id=RobotId("robot-1"),
+    )
+    with pytest.raises(ValidationError, match="exactly one SELF cell"):
+        _build(tuple(c1.values()))
+
+    # 2. SELF cell at a coordinate other than observer_position rejected.
+    c2 = _base_cells()
+    c2[obs_pos] = PerceivedCell(
+        coord=obs_pos,
+        kind=CellKind.TRAVERSABLE,
+        is_traversable=True,
+        occupancy=CellOccupancyStatus.FREE,
+    )
+    c2[free_pos] = PerceivedCell(
+        coord=free_pos,
+        kind=CellKind.TRAVERSABLE,
+        is_traversable=True,
+        occupancy=CellOccupancyStatus.SELF,
+        occupant_robot_id=RobotId("robot-1"),
+    )
+    with pytest.raises(ValidationError, match="Observer SELF cell"):
+        _build(tuple(c2.values()))
+
+    # 3. SELF occupant ID different from observer_id rejected.
+    c3 = _base_cells()
+    c3[obs_pos] = PerceivedCell(
+        coord=obs_pos,
+        kind=CellKind.TRAVERSABLE,
+        is_traversable=True,
+        occupancy=CellOccupancyStatus.SELF,
+        occupant_robot_id=RobotId("robot-99"),
+    )
+    with pytest.raises(ValidationError, match="Observer SELF cell"):
+        _build(tuple(c3.values()))
+
+    # 4. OCCUPIED_BY_ROBOT cell with no matching PerceivedRobot rejected.
+    with pytest.raises(ValidationError, match="OCCUPIED_BY_ROBOT"):
+        _build(tuple(_base_cells().values()), nearby_robots=())
+
+    # 5. PerceivedRobot whose cell has a different occupant ID rejected.
+    wrong_id_peer = PerceivedRobot(
+        robot_id=RobotId("robot-other"),
+        position=peer_pos,
+        availability=RobotAvailability.IDLE,
+        health=RobotHealthStatus.HEALTHY,
+        battery_level=90.0,
+        battery_capacity=100.0,
+        state_version=0,
+        updated_at_tick=1,
+    )
+    with pytest.raises(ValidationError, match="contradicting nearby_robots entry"):
+        _build(tuple(_base_cells().values()), nearby_robots=(wrong_id_peer,))
+
+    # 6. Nearby robot with no matching occupied cell rejected.
+    c6 = _base_cells()
+    c6[peer_pos] = PerceivedCell(
+        coord=peer_pos,
+        kind=CellKind.TRAVERSABLE,
+        is_traversable=True,
+        occupancy=CellOccupancyStatus.FREE,
+    )
+    with pytest.raises(ValidationError, match="OCCUPIED_BY_ROBOT"):
+        _build(tuple(c6.values()), nearby_robots=(peer_robot,))
+
+    # 7. Duplicate nearby robot positions rejected.
+    dup_pos_peer = PerceivedRobot(
+        robot_id=RobotId("robot-3"),
+        position=peer_pos,
+        availability=RobotAvailability.IDLE,
+        health=RobotHealthStatus.HEALTHY,
+        battery_level=90.0,
+        battery_capacity=100.0,
+        state_version=0,
+        updated_at_tick=1,
+    )
+    with pytest.raises(ValidationError, match="Duplicate nearby robot position"):
+        _build(tuple(_base_cells().values()), nearby_robots=(peer_robot, dup_pos_peer))
+
+    # 8. Nearby obstacle whose identity differs from obstacle cell metadata rejected.
+    mismatched_obs = StaticObstacle(
+        obstacle_id=ObstacleId("obs-different"),
+        position=obstacle_pos,
+    )
+    with pytest.raises(ValidationError, match="contradicts perceived obstacle cell"):
+        _build(tuple(_base_cells().values()), nearby_obstacles=(mismatched_obs,))
