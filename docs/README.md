@@ -25,4 +25,5 @@ This directory holds EdgeFleet project specifications, architectural documentati
 | [VISUALIZATION.md](VISUALIZATION.md) | 2D SVG warehouse visualizer, runtime overlays, and `edgefleet render` CLI | Present | 2.10 |
 | [ROBOT_AGENTS.md](ROBOT_AGENTS.md) | Independent `RobotAgent` abstraction, local state ownership, and `AgentDecisionPolicy` | Present | 3.1 |
 | [LOCAL_PERCEPTION.md](LOCAL_PERCEPTION.md) | Agent-local Manhattan perception, occupancy views, and world snapshot layout | Present | 3.2 |
+| [LOCAL_INTENT.md](LOCAL_INTENT.md) | Agent-owned `LocalIntent` model, validation invariants, and policy integration | Present | 3.3 |
 | `EVALUATION.md` | Experimental setup, benchmark results, and reproducibility | Planned (not yet created) | 12.12 |
