@@ -1,6 +1,6 @@
 # EdgeFleet Independent Robot-Agent Abstraction (`RobotAgent`)
 
-This document describes the Phase 3 **Roadmap items `3.1`–`3.6`** robot-agent abstraction, local perception, local intent, versioned local state snapshots, and local decision policies implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
+This document describes the Phase 3 **Roadmap items `3.1`–`3.7`** robot-agent abstraction, local perception, local intent, versioned local state snapshots, local decision policies, and multi-agent isolation verification implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/) and [`tests/agents/test_multi_agent_isolation.py`](../tests/agents/test_multi_agent_isolation.py).
 
 ---
 
@@ -109,12 +109,25 @@ Consistent with [`ARCHITECTURE.md`](ARCHITECTURE.md) Section 2.A, [`ADR-001`](de
 
 ---
 
-## 7. Scope Boundaries and Deferred Functionality
+## 7. Verified Multi-Agent Isolation (Roadmap `3.7`)
 
-Tasks `3.1`–`3.6` establish the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, `LocalStateSnapshot`, validated `RobotAvailability` lifecycle transitions, and planner-free `LocalIntentProposalPolicy` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
+Multi-agent tests in [`tests/agents/test_multi_agent_isolation.py`](../tests/agents/test_multi_agent_isolation.py) explicitly prove that three or more independent `RobotAgent` instances operate concurrently over shared frozen snapshots without cross-agent state leakage:
 
-- **Phase 3.7:** Multi-agent isolation verification suites.
-- **Phase 4:** Grid graph, Dijkstra/A* path planning, and dynamic replanning.
+- **Per-agent local state ownership:** Each agent constructs and stores its own Pydantic-reconstructed `RobotState` copy; calling `update_local_state()` for one robot updates only that robot's state, version, and tick while sibling states remain unchanged and foreign-robot updates raise `StateVersionError`.
+- **Per-agent intent ownership:** `set_local_intent()` and `clear_local_intent()` construct isolated immutable `LocalIntent` copies per agent without mutating prior snapshots or sibling agents' intents, rejecting mismatched `RobotId` owners.
+- **Per-agent peer-cache ownership:** Running `perceive()` and `observe_perception()` on Agent A populates only Agent A's `peer_states` without altering sibling agents' `peer_states`.
+- **Per-agent local snapshot ownership:** Each agent's `local_state_snapshot` remains an independent immutable instance bound exclusively to that agent's `RobotId`, local state, and private peer cache.
+- **Independent, order-invariant decision cycles:** Evaluating three agents configured with heterogeneous policies (`LocalIntentProposalPolicy`, `DefaultWaitPolicy`) and distinct intents over the same frozen `WorldSnapshot` in permutations (`A, B, C` vs. `C, A, B`) produces identical per-agent `ProposedAction` and `outbound_messages` outputs tied strictly to each agent's `RobotId` and `sim_tick` without mutating any local or sibling state.
+
+This establishes Phase 3 agent-local autonomy under `RobotDecisionAuthority`, cleanly separate from `SimulationEngine` Stage 4/5 execution authority.
+
+---
+
+## 8. Scope Boundaries and Deferred Functionality
+
+Tasks `3.1`–`3.7` complete Phase 3 (`RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, `LocalStateSnapshot`, validated `RobotAvailability` lifecycle transitions, `LocalIntentProposalPolicy`, and multi-agent isolation verification). The following capabilities remain deliberately deferred to their dedicated milestones:
+
+- **Phase 4:** Grid graph, Dijkstra/A* path planning, route validation, and dynamic replanning.
 - **Phase 5:** Direct P2P transport, network fault simulation, and peer state/intent exchange.
 - **Phase 6:** Predictive collision avoidance, reservation tables, peer negotiation, and deadlock resolution.
 - **Phase 7:** Decentralized task announcement, bidding/claiming, and majority-quorum ownership.
@@ -123,7 +136,7 @@ The existing Phase 2 bootstrap runner ([`RUNNER_CLI.md`](RUNNER_CLI.md)) remains
 
 ---
 
-## 8. Extension Path for Future Phases
+## 9. Extension Path for Future Phases
 
 Subsequent phases extend `RobotAgent` strictly through its local boundaries without changing `SimulationEngine`'s Stage 3 contract:
 
