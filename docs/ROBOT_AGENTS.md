@@ -91,9 +91,9 @@ Consistent with [`ARCHITECTURE.md`](ARCHITECTURE.md) Section 2.A, [`ADR-001`](de
 
 ## 7. Scope Boundaries and Deferred Functionality
 
-Tasks `3.1`–`3.4` introduce only the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, and `LocalStateSnapshot` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
+Tasks `3.1`–`3.5` establish the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, `LocalStateSnapshot`, and validated `RobotAvailability` lifecycle transition contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
 
-- **Phase 3.5–3.7:** Robot lifecycle/availability transitions, central-planner-free autonomous cycles, and multi-agent isolation suites.
+- **Phase 3.6–3.7:** Central-planner-free autonomous cycles and multi-agent isolation suites.
 - **Phase 4:** Grid graph, Dijkstra/A* path planning, and dynamic replanning.
 - **Phase 5:** Direct P2P transport, network fault simulation, and peer state/intent exchange.
 - **Phase 6:** Predictive collision avoidance, reservation tables, peer negotiation, and deadlock resolution.
@@ -107,5 +107,5 @@ The existing Phase 2 bootstrap runner ([`RUNNER_CLI.md`](RUNNER_CLI.md)) remains
 
 Subsequent phases extend `RobotAgent` strictly through its local boundaries without changing `SimulationEngine`'s Stage 3 contract:
 
-- **3.2–3.5:** Enrich agent-owned local perception, intent, versioned snapshots, and availability updates applied after committed ticks.
+- **3.2–3.5:** Enrich agent-owned local perception, intent, versioned snapshots, and validated availability lifecycle updates applied across authoritative state snapshots (`RobotAgent.update_local_state()` preserves monotonic version ingestion even when intermediate availability transitions were skipped).
 - **Phase 4–7:** Inject local path-planning, peer-negotiation, reservation-checking, and task-claiming policies conforming to `AgentDecisionPolicy`, producing directional `ProposedAction` steps and P2P `MessageEnvelope` broadcasts.

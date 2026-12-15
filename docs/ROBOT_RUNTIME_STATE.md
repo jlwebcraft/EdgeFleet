@@ -38,14 +38,14 @@ This document describes the robot runtime initialization, validated state replac
 - **Battery Validation & Units:** Battery levels remain finite floats (`FiniteFloat`) constrained by `0.0 <= battery_level <= battery_capacity`. Booleans, `NaN`, `Inf`, negative values, and over-capacity values are rejected. No movement energy-consumption formula or wall-clock charge rate is assumed.
 - **Current Task Reference:** `current_task_id` (`TaskId | None`) must match a `TaskDefinition` present in the scenario/world when non-`None`. Unknown `TaskId`s are rejected (`RobotStateUpdateError`). `RobotAvailability.IDLE` forbids an active `current_task_id`. Passing `current_task_id=None` on `RobotStateUpdate` explicitly clears the reference; omitting `current_task_id` preserves the existing value.
 - **Path Representation:** `RobotState.current_path` uses `edgefleet.domain.navigation.Path`. An empty/absent path is represented by `Path()` (`waypoints == ()`, `total_cost == 0.0`, `is_empty is True`, `is_available is False`). Non-empty paths enforce 4-connected waypoint continuity (zero diagonals), finite non-negative `total_cost`, and in-world `WarehouseMap` traversability across all waypoints.
-- **Availability & Health:** `RobotAvailability` (`idle`, `assigned`, `navigating`, `blocked`, `charging`, `failed`, `offline`) and `RobotHealthStatus` (`healthy`, `degraded`, `low_battery`, `failed`) remain independent fields validated via `RobotState.with_updates(...)` (never unvalidated `model_copy(update=...)`).
+- **Availability & Health:** `RobotAvailability` (`idle`, `assigned`, `navigating`, `blocked`, `charging`, `failed`, `offline`) and `RobotHealthStatus` (`healthy`, `degraded`, `low_battery`, `failed`) remain independent fields validated via `RobotState.with_updates(...)` (never unvalidated `model_copy(update=...)`). When `availability` changes inside `build_updated_robot_state(...)` or coupled `RuntimeWorldSnapshot.apply_task_transitions(...)`, `transition_robot_availability(...)` enforces `ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS`, monotonic ticks, and explicit `IDLE` task release (same-state updates continue cleanly without availability-transition rejection).
 
 ---
 
 ## 4. Atomic Batch Updates and Collision Boundary
 
 - **`RobotStateUpdate`:** Immutable patch descriptor rejecting explicit `None` on non-nullable fields (`position`, `battery_level`, `battery_capacity`, `health`, `availability`, `current_path`, `updated_at_tick`) while allowing explicit `current_task_id=None` to clear a task reference.
-- **`apply_state_updates(...)` / `apply_validated_updates(...)`:** Rejects duplicate `robot_id`s, unknown robots, backward `updated_at_tick`, and invalid field/map constraints, staging all replacement `RobotState` instances before swapping the `RuntimeWorldSnapshot`. Any error leaves the prior snapshot untouched.
+- **Atomic Batches:** `apply_state_updates(...)` / `apply_validated_updates(...)` reject duplicate `robot_id`s, unknown robots, disallowed availability transitions (`RobotStateUpdateError`), backward `updated_at_tick`, and invalid field/map constraints, staging all replacement `RobotState` instances before swapping the `RuntimeWorldSnapshot`. Any error leaves the prior snapshot untouched.
 - **`SimulationEngine` Integration:** `RuntimeWorldState` implements `WorldSnapshotProvider.capture_world_state(tick)` and `AtomicStateApplicator.apply_tick(tick, accepted_actions, outbound_messages)`, committing Stage 5 accepted moves/waits together with `sim_tick = tick + 1`.
 - **Collision Validation Boundary:** `RuntimeWorldState` and `RuntimeWorldSnapshot` do **not** implement inter-robot collision detection or pick winners when multiple robots propose the same destination. Movement conflict checks remain strictly delegated to the injected Stage 4 `ProposalValidator` (both inside `SimulationEngine.step()` and via `RuntimeWorldState.validate_and_apply_proposals(..., validator=...)`).
 
@@ -55,7 +55,7 @@ This document describes the robot runtime initialization, validated state replac
 
 - Task lifecycle transitions and cross-entity task coupling are documented in [TASK_LIFECYCLE.md](TASK_LIFECYCLE.md).
 - Simulator CLI/runner (`2.8`) and 2D debug grid visualizer (`2.10`).
-- `RobotAgent` local decision cycles and intent perception (Phase 3).
+- `RobotAgent` local decision cycles, perception, intent, snapshots, and availability transitions (`3.1`–`3.5`; autonomous cycle isolation in `3.6`–`3.7`).
 - `GridGraph`, Dijkstra, A*, and dynamic rerouting (Phase 4).
 - QUIC/`P2PTransport`, `CollisionChecker`, `ReservationTable`, and decentralized task ownership (Phases 5–7).
 
