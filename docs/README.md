@@ -2,7 +2,7 @@
 
 This directory holds EdgeFleet project specifications, architectural documentation, evaluation reports, and Architecture Decision Records (ADRs).
 
-> **Note:** The project is currently in **Phase 1 (Repository foundation and project specifications)**. Only the items marked as present below exist today; the remaining documents will be authored in their designated [ROADMAP.md](../ROADMAP.md) tasks.
+> **Note:** This index lists the currently available EdgeFleet project documentation. Authoritative implementation progress and milestone completion status are maintained in [ROADMAP.md](../ROADMAP.md); documents marked as `Planned (not yet created)` have not yet been created and will be authored in their designated roadmap tasks.
 
 ## Documentation Map
 
