@@ -626,6 +626,18 @@ class RuntimeWorldSnapshot(BaseModel):
 
     def to_json_state(self) -> FrozenJsonMap:
         """Serialize this runtime snapshot into an immutable JSON-safe mapping."""
+        ordered_obstacles = sorted(
+            self.warehouse_map.static_obstacles,
+            key=lambda obs: (obs.position.y, obs.position.x, obs.obstacle_id.root),
+        )
+        ordered_pickups = sorted(
+            self.warehouse_map.pickup_stations,
+            key=lambda st: (st.position.y, st.position.x, st.station_id.root),
+        )
+        ordered_dropoffs = sorted(
+            self.warehouse_map.drop_off_stations,
+            key=lambda st: (st.position.y, st.position.x, st.station_id.root),
+        )
         return FrozenJsonMap(
             {
                 "scenario_id": (self.scenario_id.root if self.scenario_id is not None else None),
@@ -633,6 +645,46 @@ class RuntimeWorldSnapshot(BaseModel):
                 "width": self.warehouse_map.width,
                 "height": self.warehouse_map.height,
                 "sim_tick": self.sim_tick,
+                "warehouse_map": {
+                    "map_id": self.warehouse_map.map_id.root,
+                    "width": self.warehouse_map.width,
+                    "height": self.warehouse_map.height,
+                    "cells": [
+                        {
+                            "x": cell.coord.x,
+                            "y": cell.coord.y,
+                            "kind": cell.kind.value,
+                        }
+                        for cell in self.warehouse_map.cells
+                    ],
+                    "static_obstacles": [
+                        {
+                            "obstacle_id": obs.obstacle_id.root,
+                            "position": {"x": obs.position.x, "y": obs.position.y},
+                            "kind": obs.kind.value,
+                            "label": obs.label,
+                        }
+                        for obs in ordered_obstacles
+                    ],
+                    "pickup_stations": [
+                        {
+                            "station_id": st.station_id.root,
+                            "position": {"x": st.position.x, "y": st.position.y},
+                            "station_type": st.station_type.value,
+                            "label": st.label,
+                        }
+                        for st in ordered_pickups
+                    ],
+                    "drop_off_stations": [
+                        {
+                            "station_id": st.station_id.root,
+                            "position": {"x": st.position.x, "y": st.position.y},
+                            "station_type": st.station_type.value,
+                            "label": st.label,
+                        }
+                        for st in ordered_dropoffs
+                    ],
+                },
                 "task_ids": [task.task_id.root for task in self.task_definitions],
                 "task_states": [
                     {

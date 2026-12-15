@@ -749,3 +749,44 @@ def test_determinism_and_no_wall_clock_or_global_random() -> None:
                     assert alias.name.split(".")[0] not in forbidden_modules
             elif isinstance(node, ast.ImportFrom) and node.module is not None:
                 assert node.module.split(".")[0] not in forbidden_modules
+
+
+def test_snapshot_json_state_includes_immutable_warehouse_map_and_stations() -> None:
+    warehouse_map = _build_test_map()
+    cfg = ScenarioConfig(scenario_id=ScenarioId("snap-map"), seed=7, robot_count=2, task_count=1)
+    scenario = generate_scenario(warehouse_map, cfg)
+    world = RuntimeWorldState.from_scenario(scenario, initial_tick=2)
+
+    json_state = world.snapshot.to_json_state()
+    assert json_state["map_id"] == warehouse_map.map_id.root
+    assert json_state["width"] == warehouse_map.width
+    assert json_state["height"] == warehouse_map.height
+    assert json_state["sim_tick"] == 2
+
+    from collections.abc import Mapping
+
+    from edgefleet.domain.identifiers import FrozenJsonMap
+
+    serialized_map = json_state["warehouse_map"]
+    assert isinstance(serialized_map, FrozenJsonMap)
+    assert serialized_map["map_id"] == warehouse_map.map_id.root
+    assert serialized_map["width"] == warehouse_map.width
+    assert serialized_map["height"] == warehouse_map.height
+
+    cells = serialized_map["cells"]
+    assert isinstance(cells, tuple)
+    assert len(cells) == warehouse_map.width * warehouse_map.height
+    cell_coords = []
+    for c in cells:
+        assert isinstance(c, Mapping)
+        cell_coords.append((c["y"], c["x"]))
+    assert cell_coords == sorted(cell_coords)
+    obstacles = serialized_map["static_obstacles"]
+    pickups = serialized_map["pickup_stations"]
+    dropoffs = serialized_map["drop_off_stations"]
+    assert isinstance(obstacles, tuple)
+    assert isinstance(pickups, tuple)
+    assert isinstance(dropoffs, tuple)
+    assert len(obstacles) == len(warehouse_map.static_obstacles)
+    assert len(pickups) == len(warehouse_map.pickup_stations)
+    assert len(dropoffs) == len(warehouse_map.drop_off_stations)
