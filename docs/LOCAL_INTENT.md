@@ -89,9 +89,10 @@ Per [`ADR-004`](decisions/ADR-004-simulation-time-and-scheduling.md), `created_a
 ## 10. `RobotAgent` Ownership and Update Interface
 
 - Newly constructed agents default to `agent.local_intent is None` unless `initial_intent` is explicitly provided to `RobotAgent(...)` or `RobotAgent.from_definition(...)`.
-- `agent.local_intent` exposes the agent's read-only, freshly validated `LocalIntent | None` copy (`LocalIntent.model_validate(...)` prevents shared object references across agents).
-- Assigning an intent owned by another `RobotId` raises `AgentConfigurationError`.
-- `agent.set_local_intent(intent)` validates and isolates the replacement before swapping, leaving any prior valid intent untouched if replacement validation fails and never mutating the prior instance.
+- Both initialization (`initial_intent=...`) and `agent.set_local_intent(intent)` reconstruct and validate an isolated `LocalIntent` instance via `LocalIntent.model_validate(...)`, rejecting intents owned by another `RobotId` with `AgentConfigurationError`.
+- `RobotAgent` stores that validated immutable `LocalIntent` instance, and the read-only `agent.local_intent` property returns the agent-owned instance (or `None` when unset).
+- Two agents accepting the same input `LocalIntent` object construct and own distinct reconstructed instances (`agent_a.local_intent is not agent_b.local_intent`).
+- `agent.set_local_intent(intent)` validates the candidate before swapping, so a failed replacement leaves the previous instance unchanged without mutating it.
 - `agent.clear_local_intent()` clears `local_intent` explicitly to `None`.
 - `SimulationEngine` does not store or inspect agent `LocalIntent` objects.
 

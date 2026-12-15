@@ -49,9 +49,10 @@ class AgentDecisionError(AgentError, RuntimeError):
 class AgentDecisionPolicy(Protocol):
     """Local decision-policy boundary invoked by a ``RobotAgent`` during Stage 3.
 
-    Policies receive only the agent's own ``local_state``, the logical
-    ``sim_tick``, and the agent's causally delivered ``inbox``. Policies must not
-    receive unrestricted access to the shared ``WorldSnapshot`` or sibling agents.
+    Policies receive only the agent's own ``local_state``, derived ``perception``,
+    optional ``local_intent``, logical ``sim_tick``, and causally delivered
+    ``inbox``. Policies must not receive the complete ``WorldSnapshot``,
+    ``RuntimeWorldState``, ``SimulationEngine``, or sibling agent references.
     """
 
     def select_decision(
@@ -318,12 +319,13 @@ class RobotAgent:
         snapshot: WorldSnapshot,
         inbox: tuple[DeliveredMessage, ...] = (),
     ) -> AgentDecisionOutput:
-        """Run one deterministic Stage 3 decision cycle using local state, perception, and inbox.
+        """Run one deterministic Stage 3 decision cycle for this robot agent.
 
         Delegates solely to the configured ``AgentDecisionPolicy`` with
-        ``(local_state, perception, sim_tick, inbox)`` and verifies that the
-        returned ``AgentDecisionOutput`` is validly typed and scoped strictly to
-        this agent and logical tick. Calculating a decision never mutates ``local_state``.
+        ``(local_state, perception, local_intent, sim_tick, inbox)`` and
+        verifies that the returned ``AgentDecisionOutput`` is validly typed and
+        scoped strictly to this agent and logical tick. Calculating a decision
+        never mutates ``local_state`` or ``local_intent``.
         """
         validated_snapshot = _require_type(
             snapshot,
