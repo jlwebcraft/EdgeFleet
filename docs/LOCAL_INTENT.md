@@ -100,7 +100,10 @@ Per [`ADR-004`](decisions/ADR-004-simulation-time-and-scheduling.md), `created_a
 
 ## 11. Policy Integration
 
-`AgentDecisionPolicy.select_decision(...)` accepts `local_intent: LocalIntent | None` alongside `local_state`, `perception`, `sim_tick`, and `inbox`. `DefaultWaitPolicy` continues emitting stationary `WAIT` at `local_state.position` without inventing, reading, or mutating `local_intent`.
+`AgentDecisionPolicy.select_decision(...)` accepts `local_intent: LocalIntent | None` alongside `local_state`, `perception`, `local_state_snapshot`, `sim_tick`, and `inbox`:
+
+- **`DefaultWaitPolicy`:** Preserves stationary `WAIT` at `local_state.position` without reading, inventing, or mutating `local_intent`.
+- **`LocalIntentProposalPolicy`:** Translates an `IntentStatus.ACTIVE` local intent belonging to `local_state.robot_id` when `local_state.availability is RobotAvailability.NAVIGATING` and `next_action` is non-`None` into a deterministic `ProposedAction` (`target_cell=local_state.position` for `WAIT`; directional step with `target_cell=None` for cardinals), falling back to stationary `WAIT` otherwise and raising `AgentDecisionError` on mismatched intent ownership. It acts solely within `RobotDecisionAuthority` without path planning, global conflict resolution, or mutation of `local_intent`; `SimulationEngine`'s Stage 4 `ProposalValidator` retains execution validation authority. Future Phase 4 route-planning policies will plug into the same `AgentDecisionPolicy` contract.
 
 ---
 
@@ -113,5 +116,5 @@ Per [`ADR-004`](decisions/ADR-004-simulation-time-and-scheduling.md), `created_a
 ## 13. Deferred Functionality
 
 Roadmap `3.3` establishes intent representation and local ownership only and deliberately defers:
-- **3.4–3.7:** Versioned local snapshots / stale-state rejection, robot lifecycle/availability transitions, central-planner-free autonomous cycles, and full multi-agent isolation suites.
+- **3.7:** Full multi-agent isolation verification suites.
 - **Phase 4–7 & 9:** Path planning (Dijkstra/A*), P2P intent exchange and fault simulation, reservations/negotiation/collision avoidance/deadlock recovery, decentralized task allocation, and dynamic obstacle recovery.

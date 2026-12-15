@@ -1,6 +1,6 @@
 # EdgeFleet Independent Robot-Agent Abstraction (`RobotAgent`)
 
-This document describes the Phase 3 **Roadmap items `3.1`–`3.4`** robot-agent abstraction, local perception, local intent, and versioned local state snapshots implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
+This document describes the Phase 3 **Roadmap items `3.1`–`3.6`** robot-agent abstraction, local perception, local intent, versioned local state snapshots, and local decision policies implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
 
 ---
 
@@ -67,7 +67,9 @@ Policies never receive the complete `WorldSnapshot` or references to sibling age
 
 ---
 
-## 5. Default Decision Behaviour (`DefaultWaitPolicy`)
+## 5. Built-In Local Decision Policies (`DefaultWaitPolicy` and `LocalIntentProposalPolicy`)
+
+### `DefaultWaitPolicy`
 
 When no custom policy is supplied, `RobotAgent` defaults to `DefaultWaitPolicy`. At every tick `t`, `DefaultWaitPolicy` deterministically emits:
 
@@ -75,6 +77,24 @@ When no custom policy is supplied, `RobotAgent` defaults to `DefaultWaitPolicy`.
 - `outbound_messages=()`
 
 It does not invent a destination, move the robot, construct a path, assign a task, or fabricate peer messages.
+
+### `LocalIntentProposalPolicy` (`policies.py`)
+
+When an agent should act on an already-established local intention without invoking any central fleet planner, it can be configured with [`LocalIntentProposalPolicy`](../src/edgefleet/agents/policies.py):
+
+- Consumes strictly the `AgentDecisionPolicy` local inputs (`local_state`, `perception`, `local_intent`, `local_state_snapshot`, `sim_tick`, `inbox`) and never mutates them.
+- Rejects a mismatched `local_intent.robot_id != local_state.robot_id` immediately with `AgentDecisionError`.
+- Falls back deterministically to stationary `WAIT` at `target_cell=local_state.position` whenever:
+  - `local_intent is None`,
+  - `local_intent.status is not IntentStatus.ACTIVE`,
+  - `local_state.availability is not RobotAvailability.NAVIGATING`, or
+  - `local_intent.next_action is None`.
+- When `local_intent.status is IntentStatus.ACTIVE`, `local_state.availability is RobotAvailability.NAVIGATING`, and `local_intent.next_action` is set:
+  - `MovementDirection.WAIT` emits `WAIT` with `target_cell=local_state.position`.
+  - Cardinal steps (`NORTH`, `EAST`, `SOUTH`, `WEST`) emit a directional `ProposedAction` (`target_cell=None`) without inventing a global destination.
+- Emits `outbound_messages=()`.
+
+`LocalIntentProposalPolicy` is strictly a stateless **intent-to-proposal adapter**, not a global planner, shortest-path solver (Dijkstra/A*), obstacle avoidance engine, reservation negotiator, or task allocator. Future Phase 4 local path-planning policies can replace or extend it directly behind `AgentDecisionPolicy` without changing `RobotAgent` or `SimulationEngine`.
 
 ---
 
@@ -91,9 +111,9 @@ Consistent with [`ARCHITECTURE.md`](ARCHITECTURE.md) Section 2.A, [`ADR-001`](de
 
 ## 7. Scope Boundaries and Deferred Functionality
 
-Tasks `3.1`–`3.5` establish the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, `LocalStateSnapshot`, and validated `RobotAvailability` lifecycle transition contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
+Tasks `3.1`–`3.6` establish the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, `LocalStateSnapshot`, validated `RobotAvailability` lifecycle transitions, and planner-free `LocalIntentProposalPolicy` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
 
-- **Phase 3.6–3.7:** Central-planner-free autonomous cycles and multi-agent isolation suites.
+- **Phase 3.7:** Multi-agent isolation verification suites.
 - **Phase 4:** Grid graph, Dijkstra/A* path planning, and dynamic replanning.
 - **Phase 5:** Direct P2P transport, network fault simulation, and peer state/intent exchange.
 - **Phase 6:** Predictive collision avoidance, reservation tables, peer negotiation, and deadlock resolution.

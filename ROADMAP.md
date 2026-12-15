@@ -102,7 +102,7 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 - [x] 3.3 Implement local intent representation (goal, next action, planned route, priority, status, timestamp/version).
 - [x] 3.4 Implement local state snapshots and state versioning so stale or out-of-order information can be detected.
 - [x] 3.5 Implement robot lifecycle and availability transitions, including idle, assigned, navigating, blocked, charging, failed, and offline states as applicable.
-- [ ] 3.6 Ensure each agent can run its decision cycle without invoking a central fleet planner.
+- [x] 3.6 Ensure each agent can run its decision cycle without invoking a central fleet planner.
 - [ ] 3.7 Add tests proving that agents maintain separate local state and can operate independently.
 
 **Exit criteria:** At least three robot agents can be instantiated and stepped independently in the same simulation.

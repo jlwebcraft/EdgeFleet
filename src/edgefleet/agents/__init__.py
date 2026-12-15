@@ -13,6 +13,7 @@ from edgefleet.agents.perception import (
     PerceptionError,
     build_local_perception,
 )
+from edgefleet.agents.policies import LocalIntentProposalPolicy
 from edgefleet.agents.robot import (
     AgentConfigurationError,
     AgentDecisionError,
@@ -39,6 +40,7 @@ __all__ = [
     "DefaultWaitPolicy",
     "IntentStatus",
     "LocalIntent",
+    "LocalIntentProposalPolicy",
     "LocalPerception",
     "LocalStateSnapshot",
     "PeerStateCache",
