@@ -256,23 +256,21 @@ def test_robot_availability_transition_graph_is_complete_and_immutable() -> None
         },
         RobotAvailability.NAVIGATING: {
             RobotAvailability.BLOCKED,
-            RobotAvailability.IDLE,
-            RobotAvailability.ASSIGNED,
             RobotAvailability.CHARGING,
+            RobotAvailability.IDLE,
             RobotAvailability.FAILED,
             RobotAvailability.OFFLINE,
         },
         RobotAvailability.BLOCKED: {
             RobotAvailability.NAVIGATING,
             RobotAvailability.ASSIGNED,
-            RobotAvailability.IDLE,
             RobotAvailability.CHARGING,
+            RobotAvailability.IDLE,
             RobotAvailability.FAILED,
             RobotAvailability.OFFLINE,
         },
         RobotAvailability.CHARGING: {
             RobotAvailability.IDLE,
-            RobotAvailability.ASSIGNED,
             RobotAvailability.FAILED,
             RobotAvailability.OFFLINE,
         },
@@ -282,6 +280,7 @@ def test_robot_availability_transition_graph_is_complete_and_immutable() -> None
         },
         RobotAvailability.OFFLINE: {
             RobotAvailability.IDLE,
+            RobotAvailability.FAILED,
         },
     }
 
@@ -404,6 +403,8 @@ def test_transition_robot_availability_legal_paths_and_field_preservation() -> N
         (RobotAvailability.IDLE, RobotAvailability.NAVIGATING),
         (RobotAvailability.IDLE, RobotAvailability.BLOCKED),
         (RobotAvailability.ASSIGNED, RobotAvailability.CHARGING),
+        (RobotAvailability.NAVIGATING, RobotAvailability.ASSIGNED),
+        (RobotAvailability.CHARGING, RobotAvailability.ASSIGNED),
         (RobotAvailability.CHARGING, RobotAvailability.NAVIGATING),
         (RobotAvailability.CHARGING, RobotAvailability.BLOCKED),
         (RobotAvailability.FAILED, RobotAvailability.NAVIGATING),
@@ -414,7 +415,6 @@ def test_transition_robot_availability_legal_paths_and_field_preservation() -> N
         (RobotAvailability.OFFLINE, RobotAvailability.NAVIGATING),
         (RobotAvailability.OFFLINE, RobotAvailability.BLOCKED),
         (RobotAvailability.OFFLINE, RobotAvailability.CHARGING),
-        (RobotAvailability.OFFLINE, RobotAvailability.FAILED),
     ],
 )
 def test_transition_robot_availability_rejects_disallowed_transitions(
@@ -511,3 +511,92 @@ def test_transition_robot_availability_guards_ticks_task_release_and_validation(
             target_availability=RobotAvailability.ASSIGNED,
             at_tick=1,
         )
+
+
+def test_offline_to_failed_and_excluded_direct_reassignments_contract() -> None:
+    path = Path(waypoints=(GridCoord(x=2, y=1), GridCoord(x=3, y=1)), total_cost=1.0)
+    offline_with_task = RobotState(
+        robot_id=RobotId("robot-09"),
+        position=GridCoord(x=2, y=1),
+        battery_level=42.5,
+        battery_capacity=100.0,
+        health=RobotHealthStatus.DEGRADED,
+        availability=RobotAvailability.OFFLINE,
+        current_task_id=TaskId("task-07"),
+        current_path=path,
+        state_version=4,
+        updated_at_tick=10,
+    )
+    offline_snapshot_before = offline_with_task.model_dump()
+
+    # OFFLINE -> FAILED succeeds while preserving identity, pose, battery, footprint, task, health.
+    failed_preserved = transition_robot_availability(
+        offline_with_task,
+        target_availability=RobotAvailability.FAILED,
+        at_tick=12,
+    )
+    assert offline_with_task.model_dump() == offline_snapshot_before
+    assert failed_preserved.availability is RobotAvailability.FAILED
+    assert failed_preserved.state_version == 5
+    assert failed_preserved.updated_at_tick == 12
+    assert failed_preserved.robot_id == offline_with_task.robot_id
+    assert failed_preserved.position == offline_with_task.position
+    assert failed_preserved.battery_level == 42.5
+    assert failed_preserved.battery_capacity == 100.0
+    assert failed_preserved.footprint == offline_with_task.footprint
+    assert failed_preserved.current_task_id == TaskId("task-07")
+    assert failed_preserved.current_path == path
+    assert failed_preserved.health is RobotHealthStatus.DEGRADED
+
+    # OFFLINE -> FAILED also supports explicit health and explicit task clearing.
+    failed_updated = transition_robot_availability(
+        offline_with_task,
+        target_availability=RobotAvailability.FAILED,
+        at_tick=13,
+        current_task_id=None,
+        health=RobotHealthStatus.FAILED,
+    )
+    assert failed_updated.availability is RobotAvailability.FAILED
+    assert failed_updated.state_version == 5
+    assert failed_updated.updated_at_tick == 13
+    assert failed_updated.current_task_id is None
+    assert failed_updated.health is RobotHealthStatus.FAILED
+
+    # NAVIGATING -> ASSIGNED is explicitly rejected without mutating original snapshot.
+    navigating = RobotState(
+        robot_id=RobotId("robot-10"),
+        position=GridCoord(x=1, y=0),
+        battery_level=80.0,
+        availability=RobotAvailability.NAVIGATING,
+        current_task_id=TaskId("task-08"),
+        state_version=3,
+        updated_at_tick=6,
+    )
+    nav_before = navigating.model_dump()
+    with pytest.raises(RobotLifecycleError, match="cannot transition availability"):
+        transition_robot_availability(
+            navigating,
+            target_availability=RobotAvailability.ASSIGNED,
+            at_tick=7,
+            current_task_id=TaskId("task-09"),
+        )
+    assert navigating.model_dump() == nav_before
+
+    # CHARGING -> ASSIGNED is explicitly rejected without mutating original snapshot.
+    charging = RobotState(
+        robot_id=RobotId("robot-11"),
+        position=GridCoord(x=0, y=2),
+        battery_level=55.0,
+        availability=RobotAvailability.CHARGING,
+        state_version=2,
+        updated_at_tick=5,
+    )
+    charging_before = charging.model_dump()
+    with pytest.raises(RobotLifecycleError, match="cannot transition availability"):
+        transition_robot_availability(
+            charging,
+            target_availability=RobotAvailability.ASSIGNED,
+            at_tick=6,
+            current_task_id=TaskId("task-10"),
+        )
+    assert charging.model_dump() == charging_before

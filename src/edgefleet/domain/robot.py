@@ -198,9 +198,8 @@ ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS: Final[
         RobotAvailability.NAVIGATING: frozenset(
             {
                 RobotAvailability.BLOCKED,
-                RobotAvailability.IDLE,
-                RobotAvailability.ASSIGNED,
                 RobotAvailability.CHARGING,
+                RobotAvailability.IDLE,
                 RobotAvailability.FAILED,
                 RobotAvailability.OFFLINE,
             }
@@ -209,8 +208,8 @@ ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS: Final[
             {
                 RobotAvailability.NAVIGATING,
                 RobotAvailability.ASSIGNED,
-                RobotAvailability.IDLE,
                 RobotAvailability.CHARGING,
+                RobotAvailability.IDLE,
                 RobotAvailability.FAILED,
                 RobotAvailability.OFFLINE,
             }
@@ -218,7 +217,6 @@ ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS: Final[
         RobotAvailability.CHARGING: frozenset(
             {
                 RobotAvailability.IDLE,
-                RobotAvailability.ASSIGNED,
                 RobotAvailability.FAILED,
                 RobotAvailability.OFFLINE,
             }
@@ -232,6 +230,7 @@ ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS: Final[
         RobotAvailability.OFFLINE: frozenset(
             {
                 RobotAvailability.IDLE,
+                RobotAvailability.FAILED,
             }
         ),
     }
