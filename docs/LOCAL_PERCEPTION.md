@@ -102,7 +102,8 @@ Contradictory occupancy (two robots on the same cell, a robot or observer placed
 
 - `RobotAgent.__init__` and `RobotAgent.from_definition` accept `perception_config: PerceptionConfig | None = None`.
 - `RobotAgent.perceive(snapshot)` computes a fresh immutable `LocalPerception` without mutating `local_state`, wrapping `PerceptionError` into `AgentDecisionError`.
-- `RobotAgent.decide(snapshot, inbox)` passes `(local_state=..., perception=..., sim_tick=..., inbox=...)` to `AgentDecisionPolicy.select_decision(...)`. Policies still never receive `WorldSnapshot`, `RuntimeWorldState`, `SimulationEngine`, or sibling `RobotAgent` instances.
+- `RobotAgent.observe_perception(perception)` atomically ingests `nearby_robots` into the agent's versioned [`PeerStateCache` / `LocalStateSnapshot`](LOCAL_STATE_SNAPSHOTS.md) without silently dropping previously observed out-of-range peers.
+- `RobotAgent.decide(snapshot, inbox)` runs `perceive(snapshot)` -> `observe_perception(perception)` and passes `(local_state=..., perception=..., local_intent=..., local_state_snapshot=..., sim_tick=..., inbox=...)` to `AgentDecisionPolicy.select_decision(...)`. Policies still never receive `WorldSnapshot`, `RuntimeWorldState`, `SimulationEngine`, or sibling `RobotAgent` instances.
 - `DefaultWaitPolicy` continues proposing a stationary `MovementDirection.WAIT` at `local_state.position`.
 
 ---
@@ -122,5 +123,5 @@ Although [`DynamicObstacle`](../src/edgefleet/domain/warehouse.py) exists in the
 ## 11. Deferred Functionality
 
 Perception establishes observational state only and deliberately defers:
-- **3.3–3.7:** Local intent representation, versioned state snapshots / stale-state rejection, robot lifecycle transitions, full autonomous decision cycles without a central planner, and multi-agent isolation suites.
+- **3.5–3.7:** Robot lifecycle transitions, full autonomous decision cycles without a central planner, and multi-agent isolation suites.
 - **Phase 4–7 & 9:** `GridGraph`, A*/Dijkstra pathfinding, P2P transport & message schemas, collision validation, reservations, negotiation, task allocation, and dynamic obstacle recovery.

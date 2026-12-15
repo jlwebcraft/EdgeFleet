@@ -1,6 +1,6 @@
 # EdgeFleet Independent Robot-Agent Abstraction (`RobotAgent`)
 
-This document describes the Phase 3 **Roadmap items `3.1`–`3.3`** robot-agent abstraction, local-perception, and local-intent integration implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
+This document describes the Phase 3 **Roadmap items `3.1`–`3.4`** robot-agent abstraction, local perception, local intent, and versioned local state snapshots implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
 
 ---
 
@@ -9,7 +9,8 @@ This document describes the Phase 3 **Roadmap items `3.1`–`3.3`** robot-agent 
 `RobotAgent` represents an individual autonomous mobile robot's local decision-making unit. Each instance owns:
 
 - A unique [`RobotId`](../src/edgefleet/domain/identifiers.py) matching its local state.
-- Its own Pydantic-validated, immutable [`RobotState`](../src/edgefleet/domain/robot.py) copy.
+- Its own Pydantic-validated, immutable [`RobotState`](../src/edgefleet/domain/robot.py) copy, updated monotonically via `update_local_state(...)`.
+- A private [`PeerStateCache`](LOCAL_STATE_SNAPSHOTS.md) and assembled [`LocalStateSnapshot`](LOCAL_STATE_SNAPSHOTS.md) (`agent.local_state_snapshot`, `agent.peer_states`) fed deterministically via `observe_perception(...)`.
 - A [`PerceptionConfig`](../src/edgefleet/agents/perception.py) governing how `RobotAgent.perceive(snapshot)` builds a local `LocalPerception` view (documented in [LOCAL_PERCEPTION.md](LOCAL_PERCEPTION.md)).
 - An optional, isolated [`LocalIntent`](LOCAL_INTENT.md) (`agent.local_intent`, managed via `set_local_intent(...)` and `clear_local_intent()`).
 - A local [`AgentDecisionPolicy`](../src/edgefleet/agents/robot.py) responsible for choosing one proposed action and zero or more outbound peer messages per logical simulation tick.
@@ -48,17 +49,19 @@ def select_decision(
     local_state: RobotState,
     perception: LocalPerception,
     local_intent: LocalIntent | None,
+    local_state_snapshot: LocalStateSnapshot,
     sim_tick: int,
     inbox: tuple[DeliveredMessage, ...],
 ) -> AgentDecisionOutput: ...
 ```
 
-When `RobotAgent.decide(snapshot, inbox)` runs, it constructs a local [`LocalPerception`](LOCAL_PERCEPTION.md) from `snapshot`, extracts `snapshot.sim_tick`, and forwards **only**:
+When `RobotAgent.decide(snapshot, inbox)` runs, it constructs a local [`LocalPerception`](LOCAL_PERCEPTION.md) from `snapshot`, atomically ingests nearby peer observations into [`LocalStateSnapshot`](LOCAL_STATE_SNAPSHOTS.md), extracts `snapshot.sim_tick`, and forwards **only**:
 1. Its own `local_state` (`RobotState`)
 2. Its own immutable `perception` (`LocalPerception`)
 3. Its own optional immutable `local_intent` (`LocalIntent | None`)
-4. The current logical `sim_tick` (`int`)
-5. Its own delivered `inbox` (`tuple[DeliveredMessage, ...]`)
+4. Its own immutable versioned `local_state_snapshot` (`LocalStateSnapshot`)
+5. The current logical `sim_tick` (`int`)
+6. Its own delivered `inbox` (`tuple[DeliveredMessage, ...]`)
 
 Policies never receive the complete `WorldSnapshot` or references to sibling agent instances. Before returning to the engine, `RobotAgent` verifies that the policy output is a valid `AgentDecisionOutput`, matches `self.robot_id` and `sim_tick`, and emits only outbound `MessageEnvelope` instances whose `sender_id` and `sim_tick` match the agent and tick (`AgentDecisionError` is raised on mismatch, invalid type, or policy failure).
 
@@ -88,9 +91,9 @@ Consistent with [`ARCHITECTURE.md`](ARCHITECTURE.md) Section 2.A, [`ADR-001`](de
 
 ## 7. Scope Boundaries and Deferred Functionality
 
-Tasks `3.1`–`3.3` introduce only the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, and `LocalIntent` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
+Tasks `3.1`–`3.4` introduce only the foundational `RobotAgent`, `AgentDecisionPolicy`, `LocalPerception`, `LocalIntent`, and `LocalStateSnapshot` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
 
-- **Phase 3.4–3.7:** Versioned state snapshots / stale-message checks, lifecycle/availability transitions, central-planner-free autonomous cycles, and multi-agent isolation suites.
+- **Phase 3.5–3.7:** Robot lifecycle/availability transitions, central-planner-free autonomous cycles, and multi-agent isolation suites.
 - **Phase 4:** Grid graph, Dijkstra/A* path planning, and dynamic replanning.
 - **Phase 5:** Direct P2P transport, network fault simulation, and peer state/intent exchange.
 - **Phase 6:** Predictive collision avoidance, reservation tables, peer negotiation, and deadlock resolution.
