@@ -12,6 +12,8 @@ from edgefleet.agents import (
     AgentDecisionError,
     AgentDecisionPolicy,
     DefaultWaitPolicy,
+    IntentStatus,
+    LocalIntent,
     LocalPerception,
     PerceptionConfig,
     RobotAgent,
@@ -219,6 +221,7 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
             *,
             local_state: RobotState,
             perception: LocalPerception,
+            local_intent: LocalIntent | None,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
@@ -226,6 +229,7 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
                 {
                     "local_state": local_state,
                     "perception": perception,
+                    "local_intent": local_intent,
                     "sim_tick": sim_tick,
                     "inbox": inbox,
                 }
@@ -268,11 +272,12 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
 
     assert len(captured_calls) == 1
     call = captured_calls[0]
-    assert set(call.keys()) == {"local_state", "perception", "sim_tick", "inbox"}
+    assert set(call.keys()) == {"local_state", "perception", "local_intent", "sim_tick", "inbox"}
     assert call["local_state"] == agent.local_state
     assert isinstance(call["perception"], LocalPerception)
     assert call["perception"].observer_id == RobotId("robot-custom")
     assert call["perception"].nearby_robots == ()
+    assert call["local_intent"] is None
     assert call["sim_tick"] == 3
     assert call["inbox"] == (msg,)
     # WorldSnapshot was never forwarded to the local policy.
@@ -295,10 +300,11 @@ def test_decision_output_and_runtime_input_validation() -> None:
             *,
             local_state: RobotState,
             perception: LocalPerception,
+            local_intent: LocalIntent | None,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, perception, sim_tick, inbox)
+            _ = (local_state, perception, local_intent, sim_tick, inbox)
             return cast(AgentDecisionOutput, self._result)
 
     # 1. Wrong type returned by policy
@@ -377,10 +383,11 @@ def test_decision_output_and_runtime_input_validation() -> None:
             *,
             local_state: RobotState,
             perception: LocalPerception,
+            local_intent: LocalIntent | None,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, perception, sim_tick, inbox)
+            _ = (local_state, perception, local_intent, sim_tick, inbox)
             raise RuntimeError("boom")
 
     exploding_agent = RobotAgent(state, policy=_ExplodingPolicy())
@@ -531,10 +538,11 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             *,
             local_state: RobotState,
             perception: LocalPerception,
+            local_intent: LocalIntent | None,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = perception
+            _ = (perception, local_intent)
             outbound: tuple[MessageEnvelope, ...] = ()
             if sim_tick == 0:
                 outbound = (
@@ -564,6 +572,7 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             *,
             local_state: RobotState,
             perception: LocalPerception,
+            local_intent: LocalIntent | None,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
@@ -571,6 +580,7 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             return DefaultWaitPolicy().select_decision(
                 local_state=local_state,
                 perception=perception,
+                local_intent=local_intent,
                 sim_tick=sim_tick,
                 inbox=inbox,
             )
@@ -604,10 +614,11 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             *,
             local_state: RobotState,
             perception: LocalPerception,
+            local_intent: LocalIntent | None,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, perception, sim_tick, inbox)
+            _ = (local_state, perception, local_intent, sim_tick, inbox)
             raise ValueError("policy fault")
 
     bad_state = _make_robot_state("robot-bad", x=0, y=0)
@@ -621,3 +632,117 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
     with pytest.raises(SimulationStepError) as exc_info:
         failing_engine.step()
     assert exc_info.value.stage is SimulationStage.AGENT_DECISIONS
+
+
+def test_robot_agent_local_intent_ownership_and_policy_integration() -> None:
+    s1 = _make_robot_state("robot-a", x=1, y=1, updated_at_tick=2)
+    s2 = _make_robot_state("robot-a", x=1, y=1, updated_at_tick=2)
+
+    # 1. Newly created agent defaults to None local_intent.
+    agent_default = RobotAgent(s1)
+    assert agent_default.local_intent is None
+
+    # 2. Agent accepts and clones its own valid LocalIntent independently.
+    intent_v0 = LocalIntent(
+        robot_id=RobotId("robot-a"),
+        goal=GridCoord(x=2, y=1),
+        next_action=MovementDirection.EAST,
+        planned_route=Path(waypoints=(GridCoord(x=1, y=1), GridCoord(x=2, y=1)), total_cost=1.0),
+        priority=3,
+        status=IntentStatus.ACTIVE,
+        created_at_tick=1,
+        updated_at_tick=2,
+        intent_version=0,
+    )
+    agent_1 = RobotAgent(s1, initial_intent=intent_v0)
+    agent_2 = RobotAgent(s2, initial_intent=intent_v0)
+    assert agent_1.local_intent == intent_v0
+    assert agent_1.local_intent is not intent_v0
+    assert agent_2.local_intent is not intent_v0
+    assert agent_1.local_intent is not agent_2.local_intent
+
+    # 3. Foreign robot_id or unvalidated model_construct intents rejected cleanly.
+    foreign_intent = LocalIntent(robot_id=RobotId("robot-b"), goal=GridCoord(x=2, y=1))
+    with pytest.raises(AgentConfigurationError, match="cannot accept LocalIntent owned by"):
+        RobotAgent(s1, initial_intent=foreign_intent)
+
+    # 4. Invalid replacement preserves existing valid local_intent unchanged.
+    prior_intent = agent_1.local_intent
+    assert prior_intent is not None
+    with pytest.raises(AgentConfigurationError):
+        agent_1.set_local_intent(foreign_intent)
+    assert agent_1.local_intent is prior_intent
+
+    corrupt_intent = LocalIntent.model_construct(
+        robot_id=RobotId("robot-a"),
+        goal=GridCoord(x=2, y=1),
+        priority=-10,
+    )
+    with pytest.raises(AgentConfigurationError, match="Invalid LocalIntent"):
+        agent_1.set_local_intent(corrupt_intent)
+    assert agent_1.local_intent is prior_intent
+
+    # 5. Valid replacement clones safely without mutating previous LocalIntent instance.
+    intent_v1 = prior_intent.with_updates(
+        status=IntentStatus.BLOCKED,
+        next_action=MovementDirection.WAIT,
+        planned_route=Path(),
+        updated_at_tick=4,
+        intent_version=1,
+    )
+    stored = agent_1.set_local_intent(intent_v1)
+    assert stored == intent_v1
+    assert stored is not intent_v1
+    assert agent_1.local_intent is stored
+    assert prior_intent.status is IntentStatus.ACTIVE
+    assert prior_intent.intent_version == 0
+
+    # 6. Policy inspects read-only local_intent cleanly while DefaultWaitPolicy preserves WAIT.
+    observed_intents: list[LocalIntent | None] = []
+
+    class _IntentInspectingPolicy:
+        def select_decision(
+            self,
+            *,
+            local_state: RobotState,
+            perception: LocalPerception,
+            local_intent: LocalIntent | None,
+            sim_tick: int,
+            inbox: tuple[DeliveredMessage, ...],
+        ) -> AgentDecisionOutput:
+            _ = (perception, inbox)
+            observed_intents.append(local_intent)
+            intent_priority = local_intent.priority if local_intent is not None else -1
+            return AgentDecisionOutput(
+                proposed_action=ProposedAction(
+                    robot_id=local_state.robot_id,
+                    sim_tick=sim_tick,
+                    direction=MovementDirection.WAIT,
+                    target_cell=local_state.position,
+                    metadata=FrozenJsonMap({"intent_priority": intent_priority}),
+                )
+            )
+
+    policy_agent = RobotAgent(s1, policy=_IntentInspectingPolicy(), initial_intent=intent_v0)
+    snap = _make_world_snapshot(sim_tick=2, robots=(s1,))
+    out_a = policy_agent.decide(snap, ())
+    out_b = policy_agent.decide(snap, ())
+    assert out_a == out_b
+    assert out_a.proposed_action.metadata["intent_priority"] == 3
+    assert observed_intents == [intent_v0, intent_v0]
+    assert policy_agent.local_intent == intent_v0
+
+    # DefaultWaitPolicy preserves stationary WAIT without creating or mutating local_intent.
+    default_with_intent = RobotAgent(s1, initial_intent=intent_v0)
+    default_out = default_with_intent.decide(snap, ())
+    assert default_out.proposed_action.direction is MovementDirection.WAIT
+    assert default_out.proposed_action.target_cell == s1.position
+    assert default_with_intent.local_intent == intent_v0
+
+    # 7. Clearing intent works deterministically and keeps policy input as None.
+    policy_agent.clear_local_intent()
+    cleared_intent: LocalIntent | None = policy_agent.local_intent
+    assert cleared_intent is None
+    out_cleared = policy_agent.decide(snap, ())
+    assert out_cleared.proposed_action.metadata["intent_priority"] == -1
+    assert observed_intents[-1] is None

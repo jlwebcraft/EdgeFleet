@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from edgefleet.agents.intent import IntentStatus, LocalIntent
 from edgefleet.agents.perception import (
     DEFAULT_PERCEPTION_RADIUS,
     CellOccupancyStatus,
@@ -29,6 +30,8 @@ __all__ = [
     "AgentError",
     "CellOccupancyStatus",
     "DefaultWaitPolicy",
+    "IntentStatus",
+    "LocalIntent",
     "LocalPerception",
     "PerceivedCell",
     "PerceivedRobot",

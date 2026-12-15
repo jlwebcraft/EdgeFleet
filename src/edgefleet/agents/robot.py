@@ -7,6 +7,7 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 from pydantic import ValidationError
 
+from edgefleet.agents.intent import LocalIntent
 from edgefleet.agents.perception import (
     LocalPerception,
     PerceptionConfig,
@@ -58,6 +59,7 @@ class AgentDecisionPolicy(Protocol):
         *,
         local_state: RobotState,
         perception: LocalPerception,
+        local_intent: LocalIntent | None,
         sim_tick: int,
         inbox: tuple[DeliveredMessage, ...],
     ) -> AgentDecisionOutput:
@@ -77,11 +79,12 @@ class DefaultWaitPolicy:
         *,
         local_state: RobotState,
         perception: LocalPerception,
+        local_intent: LocalIntent | None,
         sim_tick: int,
         inbox: tuple[DeliveredMessage, ...],
     ) -> AgentDecisionOutput:
         """Return a deterministic stationary ``WAIT`` decision at ``local_state.position``."""
-        _ = (perception, inbox)
+        _ = (perception, local_intent, inbox)
         action = ProposedAction(
             robot_id=local_state.robot_id,
             sim_tick=sim_tick,
@@ -151,6 +154,32 @@ def _clone_perception_config(raw_config: object) -> PerceptionConfig:
         raise AgentConfigurationError(msg) from exc
 
 
+def _validate_and_clone_intent(
+    raw_intent: object,
+    *,
+    expected_robot_id: RobotId,
+) -> LocalIntent:
+    """Reconstruct a validated ``LocalIntent`` owned exclusively by ``expected_robot_id``."""
+    intent = _require_type(
+        raw_intent,
+        LocalIntent,
+        error_cls=AgentConfigurationError,
+        message=f"local_intent must be a LocalIntent instance, got {type(raw_intent).__name__}.",
+    )
+    try:
+        cloned = LocalIntent.model_validate(intent.model_dump())
+    except ValidationError as exc:
+        msg = f"Invalid LocalIntent supplied to RobotAgent '{expected_robot_id}': {exc}"
+        raise AgentConfigurationError(msg) from exc
+    if cloned.robot_id != expected_robot_id:
+        msg = (
+            f"RobotAgent '{expected_robot_id}' cannot accept LocalIntent owned by "
+            f"'{cloned.robot_id}'."
+        )
+        raise AgentConfigurationError(msg)
+    return cloned
+
+
 class RobotAgent:
     """Independent robot agent owning isolated local state and executing Stage 3 decisions.
 
@@ -165,6 +194,7 @@ class RobotAgent:
         *,
         policy: AgentDecisionPolicy | None = None,
         perception_config: PerceptionConfig | None = None,
+        initial_intent: LocalIntent | None = None,
     ) -> None:
         self._local_state: RobotState = _clone_robot_state(initial_state)
         self._robot_id: RobotId = self._local_state.robot_id
@@ -172,6 +202,11 @@ class RobotAgent:
         resolved_policy = _validate_policy_object(DefaultWaitPolicy() if policy is None else policy)
         self._policy: AgentDecisionPolicy = resolved_policy
         self._perception_config: PerceptionConfig = _clone_perception_config(perception_config)
+        self._local_intent: LocalIntent | None = (
+            None
+            if initial_intent is None
+            else _validate_and_clone_intent(initial_intent, expected_robot_id=self._robot_id)
+        )
 
     @classmethod
     def from_definition(
@@ -180,6 +215,7 @@ class RobotAgent:
         *,
         policy: AgentDecisionPolicy | None = None,
         perception_config: PerceptionConfig | None = None,
+        initial_intent: LocalIntent | None = None,
         initial_tick: int = 0,
     ) -> RobotAgent:
         """Construct a ``RobotAgent`` from a static ``RobotDefinition``."""
@@ -210,7 +246,12 @@ class RobotAgent:
         except (ClockError, ValidationError) as exc:
             msg = f"Invalid RobotDefinition or initial_tick for RobotAgent: {exc}"
             raise AgentConfigurationError(msg) from exc
-        return cls(state, policy=policy, perception_config=perception_config)
+        return cls(
+            state,
+            policy=policy,
+            perception_config=perception_config,
+            initial_intent=initial_intent,
+        )
 
     @property
     def robot_id(self) -> RobotId:
@@ -231,6 +272,21 @@ class RobotAgent:
     def perception_config(self) -> PerceptionConfig:
         """Return this agent's immutable local perception configuration."""
         return self._perception_config
+
+    @property
+    def local_intent(self) -> LocalIntent | None:
+        """Return this agent's isolated immutable ``LocalIntent``, or ``None`` if unset."""
+        return self._local_intent
+
+    def set_local_intent(self, intent: LocalIntent) -> LocalIntent:
+        """Validate, isolate, and atomically replace this agent's current ``LocalIntent``."""
+        validated = _validate_and_clone_intent(intent, expected_robot_id=self._robot_id)
+        self._local_intent = validated
+        return validated
+
+    def clear_local_intent(self) -> None:
+        """Explicitly clear this agent's current ``LocalIntent`` without mutating prior state."""
+        self._local_intent = None
 
     def perceive(self, snapshot: WorldSnapshot) -> LocalPerception:
         """Construct this agent's isolated ``LocalPerception`` from ``snapshot``."""
@@ -292,6 +348,7 @@ class RobotAgent:
             raw_decision = self._policy.select_decision(
                 local_state=self._local_state,
                 perception=perception,
+                local_intent=self._local_intent,
                 sim_tick=sim_tick,
                 inbox=normalized_inbox,
             )
