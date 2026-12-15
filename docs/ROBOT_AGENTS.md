@@ -1,0 +1,102 @@
+# EdgeFleet Independent Robot-Agent Abstraction (`RobotAgent`)
+
+This document describes the Phase 3 **Roadmap item `3.1`** robot-agent abstraction implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
+
+---
+
+## 1. Role and Responsibility of `RobotAgent`
+
+`RobotAgent` represents an individual autonomous mobile robot's local decision-making unit. Each instance owns:
+
+- A unique [`RobotId`](../src/edgefleet/domain/identifiers.py) matching its local state.
+- Its own Pydantic-validated, immutable [`RobotState`](../src/edgefleet/domain/robot.py) copy.
+- A local [`AgentDecisionPolicy`](../src/edgefleet/agents/robot.py) responsible for choosing one proposed action and zero or more outbound peer messages per logical simulation tick.
+
+`RobotAgent` maintains **no** references to sibling `RobotAgent` instances and holds **no** internal reference to `SimulationEngine` (`ADR-009`).
+
+---
+
+## 2. Relationship to `AgentCycleParticipant`
+
+[`SimulationEngine`](../src/edgefleet/simulation/engine.py) executes Stage 3 (`SimulationStage.AGENT_DECISIONS`) through the [`AgentCycleParticipant`](../src/edgefleet/simulation/engine.py) protocol:
+
+- `@property def robot_id(self) -> RobotId`
+- `def decide(self, snapshot: WorldSnapshot, inbox: tuple[DeliveredMessage, ...]) -> AgentDecisionOutput`
+
+`RobotAgent` implements `AgentCycleParticipant` directly without creating a competing engine-agent contract. Multiple `RobotAgent` instances can be supplied to `SimulationEngine(..., agents=[...])`, where Stage 3 invokes them deterministically in ascending `RobotId` order against the frozen pre-step `WorldSnapshot`.
+
+---
+
+## 3. Local State Ownership and Isolation
+
+- On initialization (`RobotAgent(initial_state)` or `RobotAgent.from_definition(definition, ...)`), `RobotAgent` constructs an isolated, freshly validated `RobotState` via `RobotState.model_validate(initial_state.model_dump())` (never `model_copy(update=...)`).
+- Passing the same `RobotState` object to two `RobotAgent` constructors produces two independent `local_state` instances (`agent_a.local_state is not agent_b.local_state`).
+- Calculating a decision in `decide(...)` is side-effect-free: proposing an action never mutates `local_state`, because an agent proposal is not yet an executed simulation action (`ADR-001`).
+
+---
+
+## 4. Decision-Policy Boundary (`AgentDecisionPolicy`)
+
+`AgentDecisionPolicy` defines a single method:
+
+```python
+def select_decision(
+    self,
+    *,
+    local_state: RobotState,
+    sim_tick: int,
+    inbox: tuple[DeliveredMessage, ...],
+) -> AgentDecisionOutput: ...
+```
+
+When `RobotAgent.decide(snapshot, inbox)` runs, it extracts `snapshot.sim_tick` and forwards **only**:
+1. Its own `local_state` (`RobotState`)
+2. The current logical `sim_tick` (`int`)
+3. Its own delivered `inbox` (`tuple[DeliveredMessage, ...]`)
+
+Policies never receive the complete `WorldSnapshot` or references to sibling agent instances. Before returning to the engine, `RobotAgent` verifies that the policy output is a valid `AgentDecisionOutput`, matches `self.robot_id` and `sim_tick`, and emits only outbound `MessageEnvelope` instances whose `sender_id` and `sim_tick` match the agent and tick (`AgentDecisionError` is raised on mismatch, invalid type, or policy failure).
+
+---
+
+## 5. Default Decision Behaviour (`DefaultWaitPolicy`)
+
+When no custom policy is supplied, `RobotAgent` defaults to `DefaultWaitPolicy`. At every tick `t`, `DefaultWaitPolicy` deterministically emits:
+
+- `ProposedAction(robot_id=local_state.robot_id, sim_tick=sim_tick, direction=MovementDirection.WAIT, target_cell=local_state.position)`
+- `outbound_messages=()`
+
+It does not invent a destination, move the robot, construct a path, assign a task, or fabricate peer messages.
+
+---
+
+## 6. Decision Authority vs. Simulation Execution Authority
+
+Consistent with [`ARCHITECTURE.md`](ARCHITECTURE.md) Section 2.A, [`ADR-001`](decisions/ADR-001-simulation-execution-model.md), [`ADR-004`](decisions/ADR-004-simulation-time-and-scheduling.md), and [`ADR-009`](decisions/ADR-009-simulation-process-topology.md):
+
+- **Robot Decision Authority (`RobotAgent`):** Owns local robot state, runs an isolated deterministic Stage 3 cycle, and proposes an action plus outbound messages.
+- **Simulation Execution Authority (`SimulationEngine`):** Owns the logical simulation clock, Stage 2 causal message delivery, Stage 4 simultaneous invariant validation across all submitted proposals, Stage 5 atomic world-state application, and Stage 6 event emission.
+
+`RobotAgent` cannot directly mutate authoritative world occupancy or bypass Stage 4 validation.
+
+---
+
+## 7. Scope Boundaries and Deferred Functionality
+
+Task `3.1` introduces only the foundational `RobotAgent` and `AgentDecisionPolicy` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
+
+- **Phase 3.2–3.7:** Local map/occupancy perception, local intent representation, versioned state snapshots / stale-message checks, lifecycle/availability transitions, central-planner-free autonomous cycles, and multi-agent isolation suites.
+- **Phase 4:** Grid graph, Dijkstra/A* path planning, and dynamic replanning.
+- **Phase 5:** Direct P2P transport, network fault simulation, and peer state/intent exchange.
+- **Phase 6:** Predictive collision avoidance, reservation tables, peer negotiation, and deadlock resolution.
+- **Phase 7:** Decentralized task announcement, bidding/claiming, and majority-quorum ownership.
+
+The existing Phase 2 bootstrap runner ([`RUNNER_CLI.md`](RUNNER_CLI.md)) remains unchanged and continues to report truthful Phase 2 bootstrap status flags (`autonomous_agents_active=false`).
+
+---
+
+## 8. Extension Path for Future Phases
+
+Subsequent phases extend `RobotAgent` strictly through its local boundaries without changing `SimulationEngine`'s Stage 3 contract:
+
+- **3.2–3.5:** Enrich agent-owned local perception, intent, versioned snapshots, and availability updates applied after committed ticks.
+- **Phase 4–7:** Inject local path-planning, peer-negotiation, reservation-checking, and task-claiming policies conforming to `AgentDecisionPolicy`, producing directional `ProposedAction` steps and P2P `MessageEnvelope` broadcasts.
