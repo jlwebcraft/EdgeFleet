@@ -699,3 +699,114 @@ def test_nested_model_construct_revalidation_and_cache_atomicity() -> None:
     # 8. Valid snapshots still construct cleanly.
     built_valid = cache.build_local_snapshot(local_state=valid_local, sim_tick=5)
     assert built_valid.peer_ids == (RobotId("robot-2"),)
+
+
+def test_iterable_peer_states_validation_and_generator_bypass_closure() -> None:
+    valid_local = _make_robot_state("robot-1", x=1, y=1, state_version=1, updated_at_tick=4)
+    peer_2 = PeerStateSnapshot(
+        state=_make_perceived_robot("robot-2", x=2, y=1, state_version=1, updated_at_tick=2),
+        observed_at_tick=3,
+    )
+    peer_3 = PeerStateSnapshot(
+        state=_make_perceived_robot("robot-3", x=3, y=1, state_version=2, updated_at_tick=3),
+        observed_at_tick=4,
+    )
+
+    # 1. Generator containing corrupted PeerStateSnapshot.model_construct() (source > observed)
+    future_source_peer = _make_perceived_robot(
+        "robot-4", x=4, y=1, state_version=1, updated_at_tick=6
+    )
+    corrupt_peer_snap = PeerStateSnapshot.model_construct(
+        state=future_source_peer,
+        observed_at_tick=3,
+    )
+    with pytest.raises(ValidationError, match="cannot exceed observed_at_tick"):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=8,
+            local_state=valid_local,
+            peer_states=cast(Any, (item for item in (peer_2, corrupt_peer_snap))),
+        )
+
+    # 2. Generator containing PeerStateSnapshot.model_construct() wrapping corrupted PerceivedRobot
+    corrupt_perceived = PerceivedRobot.model_construct(
+        robot_id=RobotId("robot-5"),
+        position=GridCoord(x=2, y=2),
+        availability=RobotAvailability.IDLE,
+        health=RobotHealthStatus.HEALTHY,
+        battery_level=150.0,
+        battery_capacity=100.0,
+        state_version=1,
+        updated_at_tick=2,
+    )
+    nested_corrupt_snap = PeerStateSnapshot.model_construct(
+        state=corrupt_perceived,
+        observed_at_tick=4,
+    )
+    with pytest.raises(ValidationError, match="battery_level must not exceed battery_capacity"):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=5,
+            local_state=valid_local,
+            peer_states=cast(Any, iter([peer_2, nested_corrupt_snap])),
+        )
+
+    # 3, 4 & 5. Valid generator, iterator, list, and tuple produce canonical ascending ordering.
+    from_generator = LocalStateSnapshot(
+        robot_id=RobotId("robot-1"),
+        sim_tick=5,
+        local_state=valid_local,
+        peer_states=cast(Any, (item for item in (peer_3, peer_2))),
+    )
+    from_iterator = LocalStateSnapshot(
+        robot_id=RobotId("robot-1"),
+        sim_tick=5,
+        local_state=valid_local,
+        peer_states=cast(Any, iter([peer_3, peer_2])),
+    )
+    from_list = LocalStateSnapshot(
+        robot_id=RobotId("robot-1"),
+        sim_tick=5,
+        local_state=valid_local,
+        peer_states=cast(Any, [peer_3, peer_2]),
+    )
+    from_tuple = LocalStateSnapshot(
+        robot_id=RobotId("robot-1"),
+        sim_tick=5,
+        local_state=valid_local,
+        peer_states=(peer_3, peer_2),
+    )
+    expected_ids = (RobotId("robot-2"), RobotId("robot-3"))
+    assert from_generator.peer_ids == expected_ids
+    assert from_iterator == from_generator
+    assert from_list == from_generator
+    assert from_tuple == from_generator
+
+    # Non-sequence invalid iterable types (str, bytes, mapping) remain rejected cleanly.
+    with pytest.raises(ValidationError):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=5,
+            local_state=valid_local,
+            peer_states=cast(Any, "robot-2"),
+        )
+    with pytest.raises(ValidationError):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=5,
+            local_state=valid_local,
+            peer_states=cast(Any, {"robot-2": peer_2}),
+        )
+
+    # 6. Cache remains unchanged when invalid iterable peer input fails validation.
+    cache = PeerStateCache(owner_id=RobotId("robot-1"))
+    assert cache.ingest(peer_2.state, observed_at_tick=3) is StateFreshnessStatus.ACCEPTED
+    before_cache = cache.snapshots()
+    with pytest.raises(ValidationError):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=5,
+            local_state=valid_local,
+            peer_states=cast(Any, (item for item in (*before_cache, nested_corrupt_snap))),
+        )
+    assert cache.snapshots() == before_cache

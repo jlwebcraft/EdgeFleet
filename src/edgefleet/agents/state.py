@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TypeVar
@@ -130,7 +130,7 @@ class LocalStateSnapshot(BaseModel):
     @field_validator("peer_states", mode="before")
     @classmethod
     def _revalidate_peer_states(cls, value: object) -> object:
-        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, Mapping)):
+        if isinstance(value, Iterable) and not isinstance(value, (str, bytes, bytearray, Mapping)):
             return tuple(
                 PeerStateSnapshot.model_validate(item.model_dump())
                 if isinstance(item, PeerStateSnapshot)
