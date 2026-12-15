@@ -10,19 +10,32 @@ from typing import Any, cast
 import pytest
 from pydantic import ValidationError
 
-from edgefleet.agents import state as state_module
-from edgefleet.agents.perception import PerceivedRobot
-from edgefleet.agents.state import (
+from edgefleet.agents import (
+    AgentDecisionError,
+    LocalIntent,
+    LocalPerception,
     LocalStateSnapshot,
     PeerStateCache,
     PeerStateSnapshot,
+    PerceptionConfig,
+    RobotAgent,
     StateFreshnessStatus,
     StateVersionError,
 )
-from edgefleet.domain.geometry import GridCoord
-from edgefleet.domain.identifiers import RobotId
+from edgefleet.agents import state as state_module
+from edgefleet.agents.perception import PerceivedRobot
+from edgefleet.domain.geometry import GridCoord, MovementDirection
+from edgefleet.domain.identifiers import FrozenJsonMap, MapId, RobotId
 from edgefleet.domain.navigation import Path
 from edgefleet.domain.robot import RobotAvailability, RobotHealthStatus, RobotState
+from edgefleet.domain.warehouse import Cell, CellKind, WarehouseMap
+from edgefleet.simulation import (
+    AgentDecisionOutput,
+    DeliveredMessage,
+    ProposedAction,
+    RuntimeWorldSnapshot,
+    WorldSnapshot,
+)
 
 
 def _make_robot_state(
@@ -330,3 +343,200 @@ def test_peer_state_cache_version_comparison_and_contradiction_rules() -> None:
                 assert alias.name.split(".")[0] not in forbidden
         elif isinstance(node, ast.ImportFrom) and node.module is not None:
             assert node.module.split(".")[0] not in forbidden
+
+
+def _make_open_map(width: int = 8, height: int = 4) -> WarehouseMap:
+    cells = tuple(
+        Cell(coord=GridCoord(x=x, y=y), kind=CellKind.TRAVERSABLE)
+        for y in range(height)
+        for x in range(width)
+    )
+    return WarehouseMap(map_id=MapId("state-snap-map"), width=width, height=height, cells=cells)
+
+
+def test_robot_agent_local_state_versioning_and_isolation() -> None:
+    initial = _make_robot_state("robot-1", x=1, y=1, state_version=1, updated_at_tick=2)
+    agent_a = RobotAgent(initial)
+    agent_b = RobotAgent(initial)
+
+    assert agent_a.local_state == initial
+    assert agent_a.local_state is not initial
+    assert agent_a.local_state is not agent_b.local_state
+    assert agent_a.local_state_snapshot.sim_tick == 2
+    assert agent_a.local_state_snapshot.local_state == agent_a.local_state
+
+    # Valid newer state accepted without mutating prior state object.
+    previous = agent_a.local_state
+    newer = previous.with_updates(position=GridCoord(x=2, y=1), state_version=2, updated_at_tick=4)
+    assert agent_a.update_local_state(newer) is StateFreshnessStatus.ACCEPTED
+    assert agent_a.local_state == newer
+    assert agent_a.local_state is not newer
+    assert previous.state_version == 1
+    assert agent_a.local_state_snapshot.sim_tick == 4
+    # Independent sibling agent remains at version 1.
+    assert agent_b.local_state.state_version == 1
+
+    # Duplicate equal-version/identical-content update classified DUPLICATE.
+    assert agent_a.update_local_state(newer) is StateFreshnessStatus.DUPLICATE
+
+    # Stale lower state_version classified STALE without replacing state.
+    assert agent_a.update_local_state(initial) is StateFreshnessStatus.STALE
+    assert agent_a.local_state.state_version == 2
+
+    # Equal-version conflicting content rejected cleanly, leaving state intact.
+    conflicting = newer.with_updates(position=GridCoord(x=3, y=1))
+    with pytest.raises(StateVersionError, match="Contradictory update"):
+        agent_a.update_local_state(conflicting)
+    assert agent_a.local_state == newer
+
+    # Foreign RobotId rejected cleanly.
+    foreign = _make_robot_state("robot-foreign", state_version=3, updated_at_tick=5)
+    with pytest.raises(StateVersionError, match="foreign robot_id"):
+        agent_a.update_local_state(foreign)
+
+    # Higher state_version with regressive updated_at_tick rejected cleanly.
+    regressive = newer.with_updates(state_version=3, updated_at_tick=3)
+    with pytest.raises(StateVersionError, match="Regressive updated_at_tick"):
+        agent_a.update_local_state(regressive)
+
+    # Unvalidated model_construct data caught on reconstruction and validation.
+    corrupt = RobotState.model_construct(
+        robot_id=RobotId("robot-1"),
+        position=GridCoord(x=2, y=1),
+        battery_level=500.0,
+        battery_capacity=100.0,
+        health=RobotHealthStatus.HEALTHY,
+        availability=RobotAvailability.IDLE,
+        current_task_id=None,
+        current_path=Path(),
+        state_version=3,
+        updated_at_tick=5,
+    )
+    with pytest.raises(StateVersionError, match="Invalid RobotState"):
+        agent_a.update_local_state(corrupt)
+    assert agent_a.local_state == newer
+
+
+def test_agent_perception_ingestion_retention_and_policy_snapshot() -> None:
+    wmap = _make_open_map()
+    r1_t1 = _make_robot_state("robot-1", x=1, y=1, state_version=0, updated_at_tick=1)
+    r2_t1 = _make_robot_state("robot-2", x=2, y=1, state_version=1, updated_at_tick=1)
+    r3_t1 = _make_robot_state("robot-3", x=1, y=2, state_version=0, updated_at_tick=1)
+
+    snap_t1 = WorldSnapshot(
+        sim_tick=1,
+        state=RuntimeWorldSnapshot(
+            sim_tick=1, warehouse_map=wmap, robots=(r1_t1, r2_t1, r3_t1)
+        ).to_json_state(),
+    )
+
+    seen_snapshots: list[LocalStateSnapshot] = []
+
+    class _SnapshotAwarePolicy:
+        def select_decision(
+            self,
+            *,
+            local_state: RobotState,
+            perception: LocalPerception,
+            local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
+            sim_tick: int,
+            inbox: tuple[DeliveredMessage, ...],
+        ) -> AgentDecisionOutput:
+            _ = (perception, local_intent, inbox)
+            seen_snapshots.append(local_state_snapshot)
+            return AgentDecisionOutput(
+                proposed_action=ProposedAction(
+                    robot_id=local_state.robot_id,
+                    sim_tick=sim_tick,
+                    direction=MovementDirection.WAIT,
+                    target_cell=local_state.position,
+                    metadata=FrozenJsonMap({"known_peers": len(local_state_snapshot.peer_states)}),
+                )
+            )
+
+    agent_a = RobotAgent(
+        r1_t1,
+        policy=_SnapshotAwarePolicy(),
+        perception_config=PerceptionConfig(radius=2),
+    )
+    agent_b = RobotAgent(r3_t1, perception_config=PerceptionConfig(radius=2))
+
+    # Tick 1: agent_a observes r2 and r3; agent_b independently observes r1 and r2.
+    out_a1 = agent_a.decide(snap_t1, ())
+    _ = agent_b.decide(snap_t1, ())
+    assert out_a1.proposed_action.metadata["known_peers"] == 2
+    assert len(agent_a.peer_states) == 2
+    assert agent_a.local_state_snapshot.sim_tick == 1
+    assert agent_b.local_state_snapshot.peer_ids == (RobotId("robot-1"), RobotId("robot-2"))
+    # Separate agent caches never share PeerStateSnapshot objects.
+    peer2_a = agent_a.local_state_snapshot.find_peer(RobotId("robot-2"))
+    peer2_b = agent_b.local_state_snapshot.find_peer(RobotId("robot-2"))
+    assert peer2_a is not None and peer2_b is not None and peer2_a is not peer2_b
+
+    # Tick 3: r2 moves out of radius (x=7, y=3) with state_version=2, while r3 stays nearby.
+    # agent_a retains r2's last-known tick-1 v1 snapshot without silently deleting it!
+    r2_far = _make_robot_state("robot-2", x=7, y=3, state_version=2, updated_at_tick=3)
+    r3_t3 = _make_robot_state("robot-3", x=1, y=2, state_version=1, updated_at_tick=3)
+    snap_t3 = WorldSnapshot(
+        sim_tick=3,
+        state=RuntimeWorldSnapshot(
+            sim_tick=3, warehouse_map=wmap, robots=(r1_t1, r2_far, r3_t3)
+        ).to_json_state(),
+    )
+    out_a3 = agent_a.decide(snap_t3, ())
+    assert out_a3.proposed_action.metadata["known_peers"] == 2
+    retained_r2 = agent_a.local_state_snapshot.find_peer(RobotId("robot-2"))
+    updated_r3 = agent_a.local_state_snapshot.find_peer(RobotId("robot-3"))
+    assert retained_r2 is not None
+    assert retained_r2.state.state_version == 1
+    assert retained_r2.state.updated_at_tick == 1
+    assert retained_r2.observed_at_tick == 1
+    assert updated_r3 is not None and updated_r3.state.state_version == 1
+    assert updated_r3.observed_at_tick == 3
+
+    # Stale lower-version observation directly via observe_perception preserves newer cache.
+    # Construct perception at tick 3 containing old r3 v0 -> STALE (and r2 unchanged!).
+    snap_stale_r3 = WorldSnapshot(
+        sim_tick=3,
+        state=RuntimeWorldSnapshot(
+            sim_tick=3, warehouse_map=wmap, robots=(r1_t1, r2_far, r3_t1)
+        ).to_json_state(),
+    )
+    stale_perception = agent_a.perceive(snap_stale_r3)
+    statuses = agent_a.observe_perception(stale_perception)
+    assert statuses[RobotId("robot-3")] is StateFreshnessStatus.STALE
+    r3_after = agent_a.local_state_snapshot.find_peer(RobotId("robot-3"))
+    assert r3_after is not None and r3_after.state.state_version == 1
+
+    # Duplicate tick-3 perception is deterministic and classifies DUPLICATE.
+    dup_perception = agent_a.perceive(snap_t3)
+    dup_statuses = agent_a.observe_perception(dup_perception)
+    assert dup_statuses[RobotId("robot-3")] is StateFreshnessStatus.DUPLICATE
+    assert agent_a.decide(snap_t3, ()) == out_a3
+
+    # Regressive tick WorldSnapshot rejected cleanly without rolling back snapshot/cache.
+    with pytest.raises(AgentDecisionError, match="Regressive perception tick"):
+        agent_a.decide(snap_t1, ())
+    assert agent_a.local_state_snapshot.sim_tick == 3
+
+    # Contradictory peer observation during observe_perception leaves cache untouched (atomic).
+    contradictory_r3 = _make_robot_state("robot-3", x=2, y=2, state_version=1, updated_at_tick=3)
+    snap_bad_r3 = WorldSnapshot(
+        sim_tick=4,
+        state=RuntimeWorldSnapshot(
+            sim_tick=4, warehouse_map=wmap, robots=(r1_t1, r2_far, contradictory_r3)
+        ).to_json_state(),
+    )
+    with pytest.raises(AgentDecisionError, match="Contradictory update"):
+        agent_a.decide(snap_bad_r3, ())
+    assert agent_a.local_state_snapshot.sim_tick == 3
+    r3_intact = agent_a.local_state_snapshot.find_peer(RobotId("robot-3"))
+    assert r3_intact is not None and r3_intact.state.position == GridCoord(x=1, y=2)
+
+    # Wrong-owner perception rejected on observe_perception.
+    with pytest.raises(StateVersionError, match="cannot ingest perception owned by"):
+        agent_a.observe_perception(agent_b.perceive(snap_t3))
+
+    # Last snapshot delivered to policy contains latest accepted local + peer records.
+    assert seen_snapshots[-1] == agent_a.local_state_snapshot

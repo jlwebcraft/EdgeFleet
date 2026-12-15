@@ -14,6 +14,7 @@ from edgefleet.agents import (
     CellOccupancyStatus,
     LocalIntent,
     LocalPerception,
+    LocalStateSnapshot,
     PerceivedCell,
     PerceivedRobot,
     PerceptionConfig,
@@ -478,10 +479,11 @@ def test_agent_policy_integration_determinism_and_reordered_input_invariance() -
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_intent, inbox)
+            _ = (local_intent, local_state_snapshot, inbox)
             seen_perceptions.append(perception)
             # Custom policy can query perceived map and nearby robots without seeing WorldSnapshot.
             meta = FrozenJsonMap(

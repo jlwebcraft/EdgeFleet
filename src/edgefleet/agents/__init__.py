@@ -21,6 +21,13 @@ from edgefleet.agents.robot import (
     DefaultWaitPolicy,
     RobotAgent,
 )
+from edgefleet.agents.state import (
+    LocalStateSnapshot,
+    PeerStateCache,
+    PeerStateSnapshot,
+    StateFreshnessStatus,
+    StateVersionError,
+)
 
 __all__ = [
     "DEFAULT_PERCEPTION_RADIUS",
@@ -33,10 +40,15 @@ __all__ = [
     "IntentStatus",
     "LocalIntent",
     "LocalPerception",
+    "LocalStateSnapshot",
+    "PeerStateCache",
+    "PeerStateSnapshot",
     "PerceivedCell",
     "PerceivedRobot",
     "PerceptionConfig",
     "PerceptionError",
     "RobotAgent",
+    "StateFreshnessStatus",
+    "StateVersionError",
     "build_local_perception",
 ]

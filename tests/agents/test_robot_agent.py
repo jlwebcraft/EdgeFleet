@@ -15,6 +15,7 @@ from edgefleet.agents import (
     IntentStatus,
     LocalIntent,
     LocalPerception,
+    LocalStateSnapshot,
     PerceptionConfig,
     RobotAgent,
 )
@@ -222,6 +223,7 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
@@ -230,6 +232,7 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
                     "local_state": local_state,
                     "perception": perception,
                     "local_intent": local_intent,
+                    "local_state_snapshot": local_state_snapshot,
                     "sim_tick": sim_tick,
                     "inbox": inbox,
                 }
@@ -272,12 +275,21 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
 
     assert len(captured_calls) == 1
     call = captured_calls[0]
-    assert set(call.keys()) == {"local_state", "perception", "local_intent", "sim_tick", "inbox"}
+    assert set(call.keys()) == {
+        "local_state",
+        "perception",
+        "local_intent",
+        "local_state_snapshot",
+        "sim_tick",
+        "inbox",
+    }
     assert call["local_state"] == agent.local_state
     assert isinstance(call["perception"], LocalPerception)
     assert call["perception"].observer_id == RobotId("robot-custom")
     assert call["perception"].nearby_robots == ()
     assert call["local_intent"] is None
+    assert isinstance(call["local_state_snapshot"], LocalStateSnapshot)
+    assert call["local_state_snapshot"].robot_id == RobotId("robot-custom")
     assert call["sim_tick"] == 3
     assert call["inbox"] == (msg,)
     # WorldSnapshot was never forwarded to the local policy.
@@ -301,10 +313,11 @@ def test_decision_output_and_runtime_input_validation() -> None:
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, perception, local_intent, sim_tick, inbox)
+            _ = (local_state, perception, local_intent, local_state_snapshot, sim_tick, inbox)
             return cast(AgentDecisionOutput, self._result)
 
     # 1. Wrong type returned by policy
@@ -384,10 +397,11 @@ def test_decision_output_and_runtime_input_validation() -> None:
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, perception, local_intent, sim_tick, inbox)
+            _ = (local_state, perception, local_intent, local_state_snapshot, sim_tick, inbox)
             raise RuntimeError("boom")
 
     exploding_agent = RobotAgent(state, policy=_ExplodingPolicy())
@@ -539,10 +553,11 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (perception, local_intent)
+            _ = (perception, local_intent, local_state_snapshot)
             outbound: tuple[MessageEnvelope, ...] = ()
             if sim_tick == 0:
                 outbound = (
@@ -573,6 +588,7 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
@@ -581,6 +597,7 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
                 local_state=local_state,
                 perception=perception,
                 local_intent=local_intent,
+                local_state_snapshot=local_state_snapshot,
                 sim_tick=sim_tick,
                 inbox=inbox,
             )
@@ -615,10 +632,11 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, perception, local_intent, sim_tick, inbox)
+            _ = (local_state, perception, local_intent, local_state_snapshot, sim_tick, inbox)
             raise ValueError("policy fault")
 
     bad_state = _make_robot_state("robot-bad", x=0, y=0)
@@ -707,10 +725,11 @@ def test_robot_agent_local_intent_ownership_and_policy_integration() -> None:
             local_state: RobotState,
             perception: LocalPerception,
             local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (perception, inbox)
+            _ = (perception, local_state_snapshot, inbox)
             observed_intents.append(local_intent)
             intent_priority = local_intent.priority if local_intent is not None else -1
             return AgentDecisionOutput(
