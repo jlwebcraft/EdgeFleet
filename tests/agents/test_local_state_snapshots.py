@@ -12,11 +12,13 @@ from pydantic import ValidationError
 
 from edgefleet.agents import (
     AgentDecisionError,
+    CellOccupancyStatus,
     LocalIntent,
     LocalPerception,
     LocalStateSnapshot,
     PeerStateCache,
     PeerStateSnapshot,
+    PerceivedCell,
     PerceptionConfig,
     RobotAgent,
     StateFreshnessStatus,
@@ -540,3 +542,160 @@ def test_agent_perception_ingestion_retention_and_policy_snapshot() -> None:
 
     # Last snapshot delivered to policy contains latest accepted local + peer records.
     assert seen_snapshots[-1] == agent_a.local_state_snapshot
+
+
+def test_nested_model_construct_revalidation_and_cache_atomicity() -> None:
+    valid_local = _make_robot_state("robot-1", x=1, y=1, state_version=1, updated_at_tick=2)
+    valid_peer = _make_perceived_robot("robot-2", x=2, y=1, state_version=1, updated_at_tick=2)
+    valid_peer_snap = PeerStateSnapshot(state=valid_peer, observed_at_tick=3)
+
+    # 1. Corrupted PerceivedRobot.model_construct() rejected by PeerStateSnapshot.
+    corrupt_perceived = PerceivedRobot.model_construct(
+        robot_id=RobotId("robot-2"),
+        position=GridCoord(x=2, y=1),
+        availability=RobotAvailability.IDLE,
+        health=RobotHealthStatus.HEALTHY,
+        battery_level=250.0,
+        battery_capacity=100.0,
+        state_version=1,
+        updated_at_tick=2,
+    )
+    with pytest.raises(ValidationError, match="battery_level must not exceed battery_capacity"):
+        PeerStateSnapshot(state=corrupt_perceived, observed_at_tick=3)
+
+    # 2. Corrupted PeerStateSnapshot.model_construct() rejected by LocalStateSnapshot.
+    corrupt_peer_snap_nested = PeerStateSnapshot.model_construct(
+        state=corrupt_perceived,
+        observed_at_tick=3,
+    )
+    with pytest.raises(ValidationError, match="battery_level must not exceed battery_capacity"):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=4,
+            local_state=valid_local,
+            peer_states=(corrupt_peer_snap_nested,),
+        )
+
+    # 3. Corrupted RobotState.model_construct() rejected by LocalStateSnapshot.
+    corrupt_local_state = RobotState.model_construct(
+        robot_id=RobotId("robot-1"),
+        position=GridCoord(x=1, y=1),
+        battery_level=180.0,
+        battery_capacity=100.0,
+        health=RobotHealthStatus.HEALTHY,
+        availability=RobotAvailability.IDLE,
+        current_task_id=None,
+        current_path=Path(),
+        state_version=1,
+        updated_at_tick=2,
+    )
+    with pytest.raises(ValidationError, match="battery_level must not exceed battery_capacity"):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=4,
+            local_state=corrupt_local_state,
+            peer_states=(valid_peer_snap,),
+        )
+
+    # 4. Corrupted nested peer whose source updated_at_tick exceeds observed_at_tick rejected.
+    future_source_peer = _make_perceived_robot(
+        "robot-2", x=2, y=1, state_version=1, updated_at_tick=5
+    )
+    corrupt_tick_peer_snap = PeerStateSnapshot.model_construct(
+        state=future_source_peer,
+        observed_at_tick=3,
+    )
+    with pytest.raises(ValidationError, match="cannot exceed observed_at_tick"):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=6,
+            local_state=valid_local,
+            peer_states=(corrupt_tick_peer_snap,),
+        )
+
+    # 5. Corrupted nested peer whose observed_at_tick exceeds enclosing sim_tick rejected.
+    future_obs_peer_snap = PeerStateSnapshot.model_construct(
+        state=valid_peer,
+        observed_at_tick=8,
+    )
+    with pytest.raises(ValidationError, match="cannot exceed enclosing snapshot sim_tick"):
+        LocalStateSnapshot(
+            robot_id=RobotId("robot-1"),
+            sim_tick=4,
+            local_state=valid_local,
+            peer_states=(future_obs_peer_snap,),
+        )
+
+    # 6 & 7. Corrupted nested model via PeerStateCache.ingest_perception & build_local_snapshot
+    #        rejected cleanly and leaves existing cache entries intact.
+    cache = PeerStateCache(owner_id=RobotId("robot-1"))
+    assert cache.ingest(valid_peer, observed_at_tick=2) is StateFreshnessStatus.ACCEPTED
+    before_entries = cache.snapshots()
+
+    corrupt_perception = LocalPerception.model_construct(
+        observer_id=RobotId("robot-1"),
+        observer_position=GridCoord(x=1, y=1),
+        sim_tick=5,
+        map_id=MapId("m"),
+        map_width=4,
+        map_height=4,
+        perception_radius=2,
+        perceived_cells=(
+            PerceivedCell(
+                coord=GridCoord(x=1, y=1),
+                kind=CellKind.TRAVERSABLE,
+                is_traversable=True,
+                occupancy=CellOccupancyStatus.SELF,
+                occupant_robot_id=RobotId("robot-1"),
+            ),
+        ),
+        nearby_obstacles=(),
+        nearby_robots=(
+            _make_perceived_robot("robot-3", x=2, y=1, state_version=0, updated_at_tick=5),
+        ),
+    )
+    with pytest.raises(StateVersionError, match="Invalid LocalPerception"):
+        cache.ingest_perception(corrupt_perception, local_state=valid_local)
+    assert cache.snapshots() == before_entries
+
+    valid_perception = LocalPerception(
+        observer_id=RobotId("robot-1"),
+        observer_position=GridCoord(x=1, y=1),
+        sim_tick=5,
+        map_id=MapId("m"),
+        map_width=4,
+        map_height=4,
+        perception_radius=2,
+        perceived_cells=(
+            PerceivedCell(
+                coord=GridCoord(x=1, y=1),
+                kind=CellKind.TRAVERSABLE,
+                is_traversable=True,
+                occupancy=CellOccupancyStatus.SELF,
+                occupant_robot_id=RobotId("robot-1"),
+            ),
+            PerceivedCell(
+                coord=GridCoord(x=2, y=1),
+                kind=CellKind.TRAVERSABLE,
+                is_traversable=True,
+                occupancy=CellOccupancyStatus.OCCUPIED_BY_ROBOT,
+                occupant_robot_id=RobotId("robot-3"),
+            ),
+        ),
+        nearby_obstacles=(),
+        nearby_robots=(
+            _make_perceived_robot("robot-3", x=2, y=1, state_version=0, updated_at_tick=5),
+        ),
+    )
+    with pytest.raises(StateVersionError, match="Failed to assemble LocalStateSnapshot"):
+        cache.ingest_perception(valid_perception, local_state=corrupt_local_state)
+    # Failed LocalStateSnapshot assembly must NOT leave robot-3 committed in cache!
+    assert cache.snapshots() == before_entries
+
+    with pytest.raises(StateVersionError, match="Failed to construct LocalStateSnapshot"):
+        cache.build_local_snapshot(local_state=corrupt_local_state, sim_tick=5)
+    assert cache.snapshots() == before_entries
+
+    # 8. Valid snapshots still construct cleanly.
+    built_valid = cache.build_local_snapshot(local_state=valid_local, sim_tick=5)
+    assert built_valid.peer_ids == (RobotId("robot-2"),)

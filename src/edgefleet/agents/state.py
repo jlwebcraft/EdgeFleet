@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TypeVar
 
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, ValidationError, field_validator, model_validator
 
 from edgefleet.agents.perception import LocalPerception, PerceivedRobot
 from edgefleet.domain.identifiers import RobotId
@@ -87,6 +87,13 @@ class PeerStateSnapshot(BaseModel):
     state: PerceivedRobot
     observed_at_tick: SimulationTick
 
+    @field_validator("state", mode="before")
+    @classmethod
+    def _revalidate_peer_state(cls, value: object) -> object:
+        if isinstance(value, PerceivedRobot):
+            return PerceivedRobot.model_validate(value.model_dump())
+        return value
+
     @model_validator(mode="after")
     def _validate_observation_ticks(self) -> PeerStateSnapshot:
         if self.state.updated_at_tick > self.observed_at_tick:
@@ -113,6 +120,25 @@ class LocalStateSnapshot(BaseModel):
     local_state: RobotState
     peer_states: tuple[PeerStateSnapshot, ...] = ()
 
+    @field_validator("local_state", mode="before")
+    @classmethod
+    def _revalidate_local_state(cls, value: object) -> object:
+        if isinstance(value, RobotState):
+            return RobotState.model_validate(value.model_dump())
+        return value
+
+    @field_validator("peer_states", mode="before")
+    @classmethod
+    def _revalidate_peer_states(cls, value: object) -> object:
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes, Mapping)):
+            return tuple(
+                PeerStateSnapshot.model_validate(item.model_dump())
+                if isinstance(item, PeerStateSnapshot)
+                else item
+                for item in value
+            )
+        return value
+
     @model_validator(mode="after")
     def _validate_snapshot_consistency(self) -> LocalStateSnapshot:
         if self.local_state.robot_id != self.robot_id:
@@ -138,6 +164,12 @@ class LocalStateSnapshot(BaseModel):
                 msg = f"Duplicate peer RobotId '{peer_id}' in LocalStateSnapshot."
                 raise ValueError(msg)
             seen_peer_ids.add(peer_id)
+            if peer.state.updated_at_tick > peer.observed_at_tick:
+                msg = (
+                    f"Peer '{peer_id}' source updated_at_tick={peer.state.updated_at_tick} "
+                    f"cannot exceed observed_at_tick={peer.observed_at_tick}."
+                )
+                raise ValueError(msg)
             if peer.observed_at_tick > self.sim_tick:
                 msg = (
                     f"Peer '{peer_id}' observed_at_tick={peer.observed_at_tick} cannot exceed "
@@ -278,7 +310,13 @@ class PeerStateCache:
         local_state: RobotState,
     ) -> tuple[Mapping[RobotId, StateFreshnessStatus], LocalStateSnapshot]:
         """Atomically validate and ingest all nearby peers from one ``LocalPerception``."""
-        validated_perception = _require_type(perception, LocalPerception, label="perception")
+        raw_perception = _require_type(perception, LocalPerception, label="perception")
+        try:
+            validated_perception = LocalPerception.model_validate(raw_perception.model_dump())
+        except ValidationError as exc:
+            msg = f"Invalid LocalPerception supplied to ingest_perception(): {exc}"
+            raise StateVersionError(msg) from exc
+
         if validated_perception.observer_id != self._owner_id:
             msg = (
                 f"PeerStateCache owned by '{self._owner_id}' cannot ingest perception "
@@ -286,6 +324,7 @@ class PeerStateCache:
             )
             raise StateVersionError(msg)
 
+        validated_local_state = _require_type(local_state, RobotState, label="local_state")
         staged = dict(self._entries)
         statuses: dict[RobotId, StateFreshnessStatus] = {}
         for peer in validated_perception.nearby_robots:
@@ -300,7 +339,7 @@ class PeerStateCache:
             snapshot = LocalStateSnapshot(
                 robot_id=self._owner_id,
                 sim_tick=validated_perception.sim_tick,
-                local_state=local_state,
+                local_state=validated_local_state,
                 peer_states=ordered_peers,
             )
         except ValidationError as exc:
@@ -326,12 +365,13 @@ class PeerStateCache:
         sim_tick: int,
     ) -> LocalStateSnapshot:
         """Assemble an immutable ``LocalStateSnapshot`` from ``local_state`` and cached peers."""
+        validated_local_state = _require_type(local_state, RobotState, label="local_state")
         try:
             validated_tick = validate_strict_tick(sim_tick)
             return LocalStateSnapshot(
                 robot_id=self._owner_id,
                 sim_tick=validated_tick,
-                local_state=local_state,
+                local_state=validated_local_state,
                 peer_states=self.snapshots(),
             )
         except (ClockError, ValidationError) as exc:
