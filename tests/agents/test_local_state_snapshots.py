@@ -27,7 +27,7 @@ from edgefleet.agents import (
 from edgefleet.agents import state as state_module
 from edgefleet.agents.perception import PerceivedRobot
 from edgefleet.domain.geometry import GridCoord, MovementDirection
-from edgefleet.domain.identifiers import FrozenJsonMap, MapId, RobotId
+from edgefleet.domain.identifiers import FrozenJsonMap, MapId, RobotId, TaskId
 from edgefleet.domain.navigation import Path
 from edgefleet.domain.robot import RobotAvailability, RobotHealthStatus, RobotState
 from edgefleet.domain.warehouse import Cell, CellKind, WarehouseMap
@@ -810,3 +810,69 @@ def test_iterable_peer_states_validation_and_generator_bypass_closure() -> None:
             peer_states=cast(Any, (item for item in (*before_cache, nested_corrupt_snap))),
         )
     assert cache.snapshots() == before_cache
+
+
+def test_robot_agent_update_local_state_accepts_skipped_lifecycle_versions() -> None:
+    class _WaitOnlyPolicy:
+        def select_decision(
+            self,
+            *,
+            local_state: RobotState,
+            perception: LocalPerception,
+            local_intent: LocalIntent | None,
+            local_state_snapshot: LocalStateSnapshot,
+            sim_tick: int,
+            inbox: tuple[object, ...],
+        ) -> AgentDecisionOutput:
+            _ = (local_state, perception, local_intent, local_state_snapshot, inbox)
+            return AgentDecisionOutput(
+                proposed_action=ProposedAction(
+                    robot_id=RobotId("robot-1"),
+                    sim_tick=sim_tick,
+                    direction=MovementDirection.WAIT,
+                )
+            )
+
+    initial = _make_robot_state(
+        "robot-1",
+        x=1,
+        y=1,
+        state_version=0,
+        updated_at_tick=0,
+    )
+    agent = RobotAgent(initial, policy=_WaitOnlyPolicy())
+
+    # Agent receives authoritative version 2 directly (skipping intermediate ASSIGNED v1).
+    navigating_v2 = initial.with_updates(
+        availability=RobotAvailability.NAVIGATING,
+        current_task_id=TaskId("task-01"),
+        state_version=2,
+        updated_at_tick=2,
+    )
+    assert agent.update_local_state(navigating_v2) is StateFreshnessStatus.ACCEPTED
+    assert agent.local_state == navigating_v2
+
+    # Late intermediate ASSIGNED v1 arrives afterwards -> cleanly classified STALE.
+    stale_v1 = initial.with_updates(
+        availability=RobotAvailability.ASSIGNED,
+        current_task_id=TaskId("task-01"),
+        state_version=1,
+        updated_at_tick=1,
+    )
+    assert agent.update_local_state(stale_v1) is StateFreshnessStatus.STALE
+    assert agent.local_state == navigating_v2
+
+    # Authoritative release back to IDLE v5 accepted cleanly across skipped steps.
+    idle_v5 = navigating_v2.with_updates(
+        availability=RobotAvailability.IDLE,
+        current_task_id=None,
+        state_version=5,
+        updated_at_tick=5,
+    )
+    assert agent.update_local_state(idle_v5) is StateFreshnessStatus.ACCEPTED
+    assert agent.local_state == idle_v5
+
+    # Same version with conflicting availability raises StateVersionError cleanly.
+    conflicting_v5 = idle_v5.with_updates(availability=RobotAvailability.CHARGING)
+    with pytest.raises(StateVersionError, match="Contradictory"):
+        agent.update_local_state(conflicting_v5)

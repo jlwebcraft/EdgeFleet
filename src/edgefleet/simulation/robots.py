@@ -15,7 +15,9 @@ from edgefleet.domain.robot import (
     RobotAvailability,
     RobotDefinition,
     RobotHealthStatus,
+    RobotLifecycleError,
     RobotState,
+    transition_robot_availability,
 )
 from edgefleet.domain.timing import SimulationTick
 from edgefleet.domain.warehouse import WarehouseMap
@@ -293,6 +295,23 @@ def build_updated_robot_state(
         raise RobotStateUpdateError(msg)
 
     try:
+        if (
+            not isinstance(new_availability, _UnsetType)
+            and new_availability != current_state.availability
+        ):
+            lifecycle_state = transition_robot_availability(
+                current_state,
+                target_availability=new_availability,
+                at_tick=validated_tick,
+                current_task_id=new_task_id,
+                health=new_health,
+            )
+            return lifecycle_state.with_updates(
+                position=new_position,
+                battery_level=new_battery_level,
+                battery_capacity=new_battery_capacity,
+                current_path=new_path,
+            )
         return current_state.with_updates(
             position=new_position,
             battery_level=new_battery_level,
@@ -304,6 +323,6 @@ def build_updated_robot_state(
             state_version=current_state.state_version + 1,
             updated_at_tick=validated_tick,
         )
-    except ValidationError as exc:
+    except (RobotLifecycleError, ValidationError) as exc:
         msg = f"Invalid RobotState update for '{current_state.robot_id}': {exc}"
         raise RobotStateUpdateError(msg) from exc

@@ -521,6 +521,16 @@ def test_all_availability_and_health_combinations_representable_and_distinct(
     world = _build_two_robot_world()
     r1 = RobotId("robot-01")
     task_ref = None if availability is RobotAvailability.IDLE else TaskId("task-01")
+    if availability in {RobotAvailability.NAVIGATING, RobotAvailability.BLOCKED}:
+        world.apply_state_updates(
+            (
+                RobotStateUpdate(
+                    robot_id=r1,
+                    availability=RobotAvailability.ASSIGNED,
+                    current_task_id=task_ref,
+                ),
+            )
+        )
     world.apply_state_updates(
         (
             RobotStateUpdate(
@@ -561,7 +571,7 @@ def test_atomic_batch_updates_rollback_completely_on_partial_failure() -> None:
             RobotStateUpdate(
                 robot_id=RobotId("robot-01"),
                 position=GridCoord(x=1, y=0),
-                availability=RobotAvailability.NAVIGATING,
+                availability=RobotAvailability.ASSIGNED,
                 current_task_id=TaskId("task-01"),
             ),
         ),
@@ -789,4 +799,90 @@ def test_snapshot_json_state_includes_immutable_warehouse_map_and_stations() -> 
     assert isinstance(dropoffs, tuple)
     assert len(obstacles) == len(warehouse_map.static_obstacles)
     assert len(pickups) == len(warehouse_map.pickup_stations)
-    assert len(dropoffs) == len(warehouse_map.drop_off_stations)
+    saved_dropoffs = len(warehouse_map.drop_off_stations)
+    assert len(dropoffs) == saved_dropoffs
+
+
+def test_runtime_robot_availability_lifecycle_and_atomic_batch_rejection() -> None:
+    world_a = _build_two_robot_world()
+    world_b = _build_two_robot_world()
+    r1 = RobotId("robot-01")
+    r2 = RobotId("robot-02")
+    task_id = TaskId("task-01")
+
+    lifecycle_steps = (
+        (1, RobotAvailability.ASSIGNED, task_id, RobotHealthStatus.HEALTHY),
+        (2, RobotAvailability.NAVIGATING, task_id, RobotHealthStatus.HEALTHY),
+        (3, RobotAvailability.BLOCKED, task_id, RobotHealthStatus.DEGRADED),
+        (4, RobotAvailability.NAVIGATING, task_id, RobotHealthStatus.HEALTHY),
+        (5, RobotAvailability.CHARGING, None, RobotHealthStatus.LOW_BATTERY),
+        (6, RobotAvailability.FAILED, None, RobotHealthStatus.FAILED),
+        (7, RobotAvailability.OFFLINE, None, RobotHealthStatus.FAILED),
+        (8, RobotAvailability.IDLE, None, RobotHealthStatus.HEALTHY),
+    )
+
+    for world in (world_a, world_b):
+        for tick, target_avail, target_task, target_health in lifecycle_steps:
+            world.apply_state_updates(
+                (
+                    RobotStateUpdate(
+                        robot_id=r1,
+                        availability=target_avail,
+                        current_task_id=target_task,
+                        health=target_health,
+                    ),
+                ),
+                updated_at_tick=tick,
+            )
+        # Same-state position/battery update remains allowed without raising transition error.
+        world.apply_state_updates(
+            (
+                RobotStateUpdate(
+                    robot_id=r1,
+                    availability=RobotAvailability.IDLE,
+                    battery_level=95.0,
+                ),
+            ),
+            updated_at_tick=9,
+        )
+
+    assert world_a.snapshot == world_b.snapshot
+    assert world_a.snapshot.to_json_state() == world_b.snapshot.to_json_state()
+    final_r1 = world_a.get_robot(r1)
+    assert final_r1.availability is RobotAvailability.IDLE
+    assert final_r1.state_version == len(lifecycle_steps) + 1
+    assert final_r1.updated_at_tick == 9
+    assert final_r1.battery_level == 95.0
+
+    # Illegal transition on one robot in a multi-robot batch must leave all robots untouched.
+    world_a.apply_state_updates(
+        (RobotStateUpdate(robot_id=r2, availability=RobotAvailability.OFFLINE),),
+        updated_at_tick=10,
+    )
+    snap_before_bad_batch = world_a.snapshot
+    with pytest.raises(RobotStateUpdateError, match="cannot transition availability"):
+        world_a.apply_state_updates(
+            (
+                RobotStateUpdate(
+                    robot_id=r1,
+                    availability=RobotAvailability.NAVIGATING,
+                    current_task_id=task_id,
+                ),
+            ),
+            updated_at_tick=11,
+        )
+    assert world_a.snapshot == snap_before_bad_batch
+
+    with pytest.raises(RobotStateUpdateError, match="cannot transition availability"):
+        world_a.apply_state_updates(
+            (
+                RobotStateUpdate(robot_id=r1, battery_level=88.0),
+                RobotStateUpdate(
+                    robot_id=r2,
+                    availability=RobotAvailability.ASSIGNED,
+                    current_task_id=task_id,
+                ),
+            ),
+            updated_at_tick=11,
+        )
+    assert world_a.snapshot == snap_before_bad_batch

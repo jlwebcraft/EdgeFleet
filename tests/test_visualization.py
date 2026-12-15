@@ -139,6 +139,10 @@ def test_render_runtime_snapshot_robots_paths_and_task_summary(tmp_path: Path) -
     world.transition_task(t1, target_status=TaskStatus.ACCEPTED, at_tick=1)
     world.transition_task(t1, target_status=TaskStatus.IN_PROGRESS, at_tick=2)
     world.assign_task(t2, robot_id=r2, at_tick=2)
+    world.apply_state_updates(
+        (RobotStateUpdate(robot_id=r2, availability=RobotAvailability.NAVIGATING),),
+        updated_at_tick=2,
+    )
 
     p1 = GridPath(
         waypoints=(
@@ -306,6 +310,18 @@ def test_all_availabilities_emitted_cell_geometry_and_reordered_determinism(
 
     world_a.assign_task(TaskId("task-01"), robot_id=RobotId("robot-02"), at_tick=0)
     world_b.assign_task(TaskId("task-01"), robot_id=RobotId("robot-02"), at_tick=0)
+    prep_updates = (
+        RobotStateUpdate(
+            robot_id=RobotId("robot-03"),
+            availability=RobotAvailability.ASSIGNED,
+        ),
+        RobotStateUpdate(
+            robot_id=RobotId("robot-04"),
+            availability=RobotAvailability.ASSIGNED,
+        ),
+    )
+    world_a.apply_state_updates(prep_updates, updated_at_tick=0)
+    world_b.apply_state_updates(tuple(reversed(prep_updates)), updated_at_tick=0)
 
     updates = tuple(
         RobotStateUpdate(

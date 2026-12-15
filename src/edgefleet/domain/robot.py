@@ -317,8 +317,8 @@ def transition_robot_availability(
         if current_task_id is _UNSET:
             if validated_current.current_task_id is not None:
                 msg = (
-                    f"Robot '{validated_current.robot_id}' cannot transition to 'idle' while "
-                    f"holding active task '{validated_current.current_task_id}'; pass "
+                    f"An IDLE robot snapshot for '{validated_current.robot_id}' cannot retain "
+                    f"active task '{validated_current.current_task_id}'; pass "
                     "current_task_id=None explicitly."
                 )
                 raise RobotLifecycleError(msg)

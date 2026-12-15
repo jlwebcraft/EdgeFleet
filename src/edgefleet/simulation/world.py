@@ -20,7 +20,13 @@ from edgefleet.domain.identifiers import (
     _UnsetType,
 )
 from edgefleet.domain.messaging import MessageEnvelope
-from edgefleet.domain.robot import RobotAvailability, RobotDefinition, RobotState
+from edgefleet.domain.robot import (
+    RobotAvailability,
+    RobotDefinition,
+    RobotLifecycleError,
+    RobotState,
+    transition_robot_availability,
+)
 from edgefleet.domain.task import (
     TERMINAL_TASK_STATUSES,
     TaskDefinition,
@@ -462,13 +468,13 @@ class RuntimeWorldSnapshot(BaseModel):
                     override_avail if override_avail is not None else RobotAvailability.ASSIGNED
                 )
                 try:
-                    staged_robots[owner_id] = owner_robot.with_updates(
-                        availability=next_avail,
+                    staged_robots[owner_id] = transition_robot_availability(
+                        owner_robot,
+                        target_availability=next_avail,
+                        at_tick=tick,
                         current_task_id=cmd.task_id,
-                        state_version=owner_robot.state_version + 1,
-                        updated_at_tick=tick,
                     )
-                except ValidationError as exc:
+                except (RobotLifecycleError, ValidationError) as exc:
                     msg = f"Invalid coupled robot update for '{owner_id}': {exc}"
                     raise TaskStateUpdateError(msg) from exc
 
@@ -514,12 +520,12 @@ class RuntimeWorldSnapshot(BaseModel):
 
                 if next_avail != owner_robot.availability:
                     try:
-                        staged_robots[owner_id] = owner_robot.with_updates(
-                            availability=next_avail,
-                            state_version=owner_robot.state_version + 1,
-                            updated_at_tick=tick,
+                        staged_robots[owner_id] = transition_robot_availability(
+                            owner_robot,
+                            target_availability=next_avail,
+                            at_tick=tick,
                         )
-                    except ValidationError as exc:
+                    except (RobotLifecycleError, ValidationError) as exc:
                         msg = f"Invalid coupled robot update for '{owner_id}': {exc}"
                         raise TaskStateUpdateError(msg) from exc
 
@@ -559,13 +565,20 @@ class RuntimeWorldSnapshot(BaseModel):
                         or next_avail != owner_robot.availability
                     ):
                         try:
-                            staged_robots[owner_id] = owner_robot.with_updates(
-                                availability=next_avail,
-                                current_task_id=None,
-                                state_version=owner_robot.state_version + 1,
-                                updated_at_tick=tick,
-                            )
-                        except ValidationError as exc:
+                            if next_avail != owner_robot.availability:
+                                staged_robots[owner_id] = transition_robot_availability(
+                                    owner_robot,
+                                    target_availability=next_avail,
+                                    at_tick=tick,
+                                    current_task_id=None,
+                                )
+                            else:
+                                staged_robots[owner_id] = owner_robot.with_updates(
+                                    current_task_id=None,
+                                    state_version=owner_robot.state_version + 1,
+                                    updated_at_tick=tick,
+                                )
+                        except (RobotLifecycleError, ValidationError) as exc:
                             msg = f"Invalid coupled robot release for '{owner_id}': {exc}"
                             raise TaskStateUpdateError(msg) from exc
                 else:

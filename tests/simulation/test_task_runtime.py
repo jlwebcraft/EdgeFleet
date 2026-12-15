@@ -564,3 +564,77 @@ def test_task_transition_command_validation_and_multi_task_batch_atomicity() -> 
     assert world.get_robot(r1).current_task_id is None
     assert world.get_task(t2).status is TaskStatus.ASSIGNED
     assert world.get_robot(r2).current_task_id == t2
+
+
+def test_task_runtime_enforces_robot_lifecycle_transitions_and_atomic_rollback() -> None:
+    warehouse_map = _build_map()
+    scenario = generate_scenario(
+        warehouse_map,
+        ScenarioConfig(scenario_id=ScenarioId("task-life"), seed=13, robot_count=2, task_count=2),
+    )
+    world = RuntimeWorldState.from_scenario(scenario)
+    r1, r2 = RobotId("robot-01"), RobotId("robot-02")
+    t1, t2 = TaskId("task-01"), TaskId("task-02")
+
+    # Disallowed coupled override (IDLE -> NAVIGATING) rejected atomically.
+    snap0 = world.snapshot
+    with pytest.raises(TaskStateUpdateError, match="cannot transition availability"):
+        world.transition_task(
+            t1,
+            target_status=TaskStatus.ASSIGNED,
+            at_tick=0,
+            assigned_robot_id=r1,
+            robot_availability=RobotAvailability.NAVIGATING,
+        )
+    assert world.snapshot == snap0
+
+    # Valid assignment -> accepted -> in_progress -> blocked -> navigating -> completed release.
+    world.assign_task(t1, robot_id=r1, at_tick=0)
+    world.transition_task(t1, target_status=TaskStatus.ACCEPTED, at_tick=1)
+    world.transition_task(t1, target_status=TaskStatus.IN_PROGRESS, at_tick=2)
+    assert world.get_robot(r1).availability is RobotAvailability.NAVIGATING
+
+    world.apply_state_updates(
+        (RobotStateUpdate(robot_id=r1, availability=RobotAvailability.BLOCKED),),
+        updated_at_tick=3,
+    )
+    assert world.get_robot(r1).availability is RobotAvailability.BLOCKED
+
+    # Recover blocked -> navigating via coupled update, then fail task while robot already FAILED.
+    world.apply_state_updates(
+        (RobotStateUpdate(robot_id=r1, availability=RobotAvailability.NAVIGATING),),
+        updated_at_tick=4,
+    )
+    world.apply_state_updates(
+        (RobotStateUpdate(robot_id=r1, availability=RobotAvailability.FAILED),),
+        updated_at_tick=5,
+    )
+    assert world.get_robot(r1).current_task_id == t1
+
+    # Disallowed terminal release override (FAILED -> NAVIGATING) rejected atomically.
+    snap_before_bad_release = world.snapshot
+    with pytest.raises(TaskStateUpdateError, match="cannot transition availability"):
+        world.transition_task(
+            t1,
+            target_status=TaskStatus.FAILED,
+            at_tick=6,
+            robot_availability=RobotAvailability.NAVIGATING,
+        )
+    assert world.snapshot == snap_before_bad_release
+
+    # Terminal release when robot is already FAILED preserves FAILED while clearing current_task_id.
+    world.transition_task(t1, target_status=TaskStatus.FAILED, at_tick=6)
+    assert world.get_task(t1).status is TaskStatus.FAILED
+    assert world.get_robot(r1).availability is RobotAvailability.FAILED
+    assert world.get_robot(r1).current_task_id is None
+
+    # Cancelled/completed batch with BLOCKED robot releases back to IDLE cleanly.
+    world.assign_task(t2, robot_id=r2, at_tick=6)
+    world.transition_task(t2, target_status=TaskStatus.ACCEPTED, at_tick=7)
+    world.apply_state_updates(
+        (RobotStateUpdate(robot_id=r2, availability=RobotAvailability.BLOCKED),),
+        updated_at_tick=8,
+    )
+    world.transition_task(t2, target_status=TaskStatus.CANCELLED, at_tick=9)
+    assert world.get_robot(r2).availability is RobotAvailability.IDLE
+    assert world.get_robot(r2).current_task_id is None
