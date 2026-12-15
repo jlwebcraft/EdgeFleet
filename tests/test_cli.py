@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import sysconfig
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -138,7 +139,9 @@ def test_cli_rejects_invalid_inputs_cleanly(tmp_path: Path) -> None:
 
 def _installed_cli_executable() -> Path:
     script_name = "edgefleet.exe" if os.name == "nt" else "edgefleet"
-    candidate = Path(sys.executable).with_name(script_name)
+    scripts_dir = sysconfig.get_path("scripts")
+    assert scripts_dir, "sysconfig.get_path('scripts') returned an empty path"
+    candidate = Path(scripts_dir) / script_name
     assert candidate.exists(), f"Expected installed CLI script at {candidate}"
     return candidate
 
