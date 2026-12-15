@@ -7,6 +7,12 @@ from typing import Protocol, TypeVar, runtime_checkable
 
 from pydantic import ValidationError
 
+from edgefleet.agents.perception import (
+    LocalPerception,
+    PerceptionConfig,
+    PerceptionError,
+    build_local_perception,
+)
 from edgefleet.domain.geometry import MovementDirection
 from edgefleet.domain.identifiers import RobotId
 from edgefleet.domain.messaging import MessageEnvelope
@@ -51,6 +57,7 @@ class AgentDecisionPolicy(Protocol):
         self,
         *,
         local_state: RobotState,
+        perception: LocalPerception,
         sim_tick: int,
         inbox: tuple[DeliveredMessage, ...],
     ) -> AgentDecisionOutput:
@@ -69,11 +76,12 @@ class DefaultWaitPolicy:
         self,
         *,
         local_state: RobotState,
+        perception: LocalPerception,
         sim_tick: int,
         inbox: tuple[DeliveredMessage, ...],
     ) -> AgentDecisionOutput:
         """Return a deterministic stationary ``WAIT`` decision at ``local_state.position``."""
-        _ = inbox
+        _ = (perception, inbox)
         action = ProposedAction(
             robot_id=local_state.robot_id,
             sim_tick=sim_tick,
@@ -124,6 +132,25 @@ def _clone_robot_state(raw_state: object) -> RobotState:
         raise AgentConfigurationError(msg) from exc
 
 
+def _clone_perception_config(raw_config: object) -> PerceptionConfig:
+    if raw_config is None:
+        return PerceptionConfig()
+    cfg = _require_type(
+        raw_config,
+        PerceptionConfig,
+        error_cls=AgentConfigurationError,
+        message=(
+            "perception_config must be a PerceptionConfig instance, "
+            f"got {type(raw_config).__name__}."
+        ),
+    )
+    try:
+        return PerceptionConfig.model_validate(cfg.model_dump())
+    except ValidationError as exc:
+        msg = f"Invalid PerceptionConfig supplied to RobotAgent: {exc}"
+        raise AgentConfigurationError(msg) from exc
+
+
 class RobotAgent:
     """Independent robot agent owning isolated local state and executing Stage 3 decisions.
 
@@ -137,12 +164,14 @@ class RobotAgent:
         initial_state: RobotState,
         *,
         policy: AgentDecisionPolicy | None = None,
+        perception_config: PerceptionConfig | None = None,
     ) -> None:
         self._local_state: RobotState = _clone_robot_state(initial_state)
         self._robot_id: RobotId = self._local_state.robot_id
 
         resolved_policy = _validate_policy_object(DefaultWaitPolicy() if policy is None else policy)
         self._policy: AgentDecisionPolicy = resolved_policy
+        self._perception_config: PerceptionConfig = _clone_perception_config(perception_config)
 
     @classmethod
     def from_definition(
@@ -150,6 +179,7 @@ class RobotAgent:
         definition: RobotDefinition,
         *,
         policy: AgentDecisionPolicy | None = None,
+        perception_config: PerceptionConfig | None = None,
         initial_tick: int = 0,
     ) -> RobotAgent:
         """Construct a ``RobotAgent`` from a static ``RobotDefinition``."""
@@ -180,7 +210,7 @@ class RobotAgent:
         except (ClockError, ValidationError) as exc:
             msg = f"Invalid RobotDefinition or initial_tick for RobotAgent: {exc}"
             raise AgentConfigurationError(msg) from exc
-        return cls(state, policy=policy)
+        return cls(state, policy=policy, perception_config=perception_config)
 
     @property
     def robot_id(self) -> RobotId:
@@ -197,17 +227,47 @@ class RobotAgent:
         """Return the local decision policy configured for this agent."""
         return self._policy
 
+    @property
+    def perception_config(self) -> PerceptionConfig:
+        """Return this agent's immutable local perception configuration."""
+        return self._perception_config
+
+    def perceive(self, snapshot: WorldSnapshot) -> LocalPerception:
+        """Construct this agent's isolated ``LocalPerception`` from ``snapshot``."""
+        validated_snapshot = _require_type(
+            snapshot,
+            WorldSnapshot,
+            error_cls=AgentDecisionError,
+            message=(
+                f"Robot '{self._robot_id}' expected WorldSnapshot in perceive(), "
+                f"got {type(snapshot).__name__}."
+            ),
+        )
+        try:
+            return build_local_perception(
+                observer_id=self._robot_id,
+                observer_position=self._local_state.position,
+                snapshot=validated_snapshot,
+                config=self._perception_config,
+            )
+        except PerceptionError as exc:
+            msg = (
+                f"Local perception failed for robot '{self._robot_id}' at tick "
+                f"{validated_snapshot.sim_tick}: {exc}"
+            )
+            raise AgentDecisionError(msg) from exc
+
     def decide(
         self,
         snapshot: WorldSnapshot,
         inbox: tuple[DeliveredMessage, ...] = (),
     ) -> AgentDecisionOutput:
-        """Run one deterministic Stage 3 decision cycle using local state and ``inbox``.
+        """Run one deterministic Stage 3 decision cycle using local state, perception, and inbox.
 
         Delegates solely to the configured ``AgentDecisionPolicy`` with
-        ``(local_state, sim_tick, inbox)`` and verifies that the returned
-        ``AgentDecisionOutput`` is validly typed and scoped strictly to this agent
-        and logical tick. Calculating a decision never mutates ``local_state``.
+        ``(local_state, perception, sim_tick, inbox)`` and verifies that the
+        returned ``AgentDecisionOutput`` is validly typed and scoped strictly to
+        this agent and logical tick. Calculating a decision never mutates ``local_state``.
         """
         validated_snapshot = _require_type(
             snapshot,
@@ -226,10 +286,12 @@ class RobotAgent:
             raise AgentDecisionError(msg) from exc
 
         normalized_inbox = self._validate_inbox(inbox, sim_tick=sim_tick)
+        perception = self.perceive(validated_snapshot)
 
         try:
             raw_decision = self._policy.select_decision(
                 local_state=self._local_state,
+                perception=perception,
                 sim_tick=sim_tick,
                 inbox=normalized_inbox,
             )

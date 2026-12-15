@@ -12,6 +12,8 @@ from edgefleet.agents import (
     AgentDecisionError,
     AgentDecisionPolicy,
     DefaultWaitPolicy,
+    LocalPerception,
+    PerceptionConfig,
     RobotAgent,
 )
 from edgefleet.domain.events import EventCategory
@@ -20,6 +22,7 @@ from edgefleet.domain.identifiers import (
     EventId,
     FrozenJsonField,
     FrozenJsonMap,
+    MapId,
     MessageId,
     RobotId,
 )
@@ -31,6 +34,7 @@ from edgefleet.domain.robot import (
     RobotHealthStatus,
     RobotState,
 )
+from edgefleet.domain.warehouse import Cell, CellKind, WarehouseMap
 from edgefleet.simulation import (
     AgentCycleParticipant,
     AgentDecisionOutput,
@@ -39,6 +43,7 @@ from edgefleet.simulation import (
     EventDraft,
     ProposalValidationReport,
     ProposedAction,
+    RuntimeWorldSnapshot,
     SimulationEngine,
     SimulationStage,
     SimulationStepError,
@@ -66,6 +71,30 @@ def _make_robot_state(
         state_version=0,
         updated_at_tick=updated_at_tick,
     )
+
+
+def _make_world_map(width: int = 6, height: int = 5) -> WarehouseMap:
+    cells = tuple(
+        Cell(coord=GridCoord(x=x, y=y), kind=CellKind.TRAVERSABLE)
+        for y in range(height)
+        for x in range(width)
+    )
+    return WarehouseMap(map_id=MapId("agent-test-map"), width=width, height=height, cells=cells)
+
+
+def _make_world_snapshot(
+    *,
+    sim_tick: int = 0,
+    robots: tuple[RobotState, ...] = (),
+    width: int = 6,
+    height: int = 5,
+) -> WorldSnapshot:
+    runtime = RuntimeWorldSnapshot(
+        sim_tick=sim_tick,
+        warehouse_map=_make_world_map(width=width, height=height),
+        robots=robots,
+    )
+    return WorldSnapshot(sim_tick=sim_tick, state=runtime.to_json_state())
 
 
 def _make_delivered_message(
@@ -150,6 +179,9 @@ def test_invalid_agent_construction_rejected() -> None:
         RobotAgent(valid_state, policy=cast(Any, object()))
 
     with pytest.raises(AgentConfigurationError):
+        RobotAgent(valid_state, perception_config=cast(Any, {"radius": 2}))
+
+    with pytest.raises(AgentConfigurationError):
         RobotAgent.from_definition(cast(Any, "not-a-definition"))
 
     valid_defn = RobotDefinition(
@@ -161,9 +193,9 @@ def test_invalid_agent_construction_rejected() -> None:
 
 
 def test_default_wait_policy_decision_cycle() -> None:
-    state = _make_robot_state("robot-wait", x=4, y=2)
+    state = _make_robot_state("robot-wait", x=4, y=2, updated_at_tick=5)
     agent = RobotAgent(state)
-    snapshot = WorldSnapshot(sim_tick=5, state={"tick": 5, "opaque": True})
+    snapshot = _make_world_snapshot(sim_tick=5, robots=(state,))
     msg = _make_delivered_message(recipient_id="robot-wait", sent_tick=4, deliver_tick=5)
 
     output = agent.decide(snapshot, (msg,))
@@ -186,12 +218,14 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
             self,
             *,
             local_state: RobotState,
+            perception: LocalPerception,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
             captured_calls.append(
                 {
                     "local_state": local_state,
+                    "perception": perception,
                     "sim_tick": sim_tick,
                     "inbox": inbox,
                 }
@@ -219,11 +253,10 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
     policy = _RecordingPolicy()
     assert isinstance(policy, AgentDecisionPolicy)
 
-    agent = RobotAgent(_make_robot_state("robot-custom", x=2, y=3), policy=policy)
-    snapshot = WorldSnapshot(
-        sim_tick=3,
-        state={"other_robots": {"robot-99": {"x": 9, "y": 9}}},
-    )
+    own_state = _make_robot_state("robot-custom", x=2, y=3, updated_at_tick=3)
+    far_state = _make_robot_state("robot-far", x=5, y=4, updated_at_tick=3)
+    agent = RobotAgent(own_state, policy=policy, perception_config=PerceptionConfig(radius=2))
+    snapshot = _make_world_snapshot(sim_tick=3, robots=(own_state, far_state))
     msg = _make_delivered_message(
         sender_id="robot-peer",
         recipient_id="robot-custom",
@@ -235,8 +268,11 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
 
     assert len(captured_calls) == 1
     call = captured_calls[0]
-    assert set(call.keys()) == {"local_state", "sim_tick", "inbox"}
+    assert set(call.keys()) == {"local_state", "perception", "sim_tick", "inbox"}
     assert call["local_state"] == agent.local_state
+    assert isinstance(call["perception"], LocalPerception)
+    assert call["perception"].observer_id == RobotId("robot-custom")
+    assert call["perception"].nearby_robots == ()
     assert call["sim_tick"] == 3
     assert call["inbox"] == (msg,)
     # WorldSnapshot was never forwarded to the local policy.
@@ -247,8 +283,8 @@ def test_custom_policy_boundary_receives_only_local_inputs() -> None:
 
 
 def test_decision_output_and_runtime_input_validation() -> None:
-    state = _make_robot_state("robot-1", x=1, y=1)
-    snapshot = WorldSnapshot(sim_tick=4)
+    state = _make_robot_state("robot-1", x=1, y=1, updated_at_tick=4)
+    snapshot = _make_world_snapshot(sim_tick=4, robots=(state,))
 
     class _StaticReturnPolicy:
         def __init__(self, result: object) -> None:
@@ -258,10 +294,11 @@ def test_decision_output_and_runtime_input_validation() -> None:
             self,
             *,
             local_state: RobotState,
+            perception: LocalPerception,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, sim_tick, inbox)
+            _ = (local_state, perception, sim_tick, inbox)
             return cast(AgentDecisionOutput, self._result)
 
     # 1. Wrong type returned by policy
@@ -339,10 +376,11 @@ def test_decision_output_and_runtime_input_validation() -> None:
             self,
             *,
             local_state: RobotState,
+            perception: LocalPerception,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, sim_tick, inbox)
+            _ = (local_state, perception, sim_tick, inbox)
             raise RuntimeError("boom")
 
     exploding_agent = RobotAgent(state, policy=_ExplodingPolicy())
@@ -358,10 +396,10 @@ def test_decision_output_and_runtime_input_validation() -> None:
 
 
 def test_determinism_and_no_side_effect_mutation() -> None:
-    state = _make_robot_state("robot-det", x=2, y=2, battery_level=77.5)
+    state = _make_robot_state("robot-det", x=2, y=2, battery_level=77.5, updated_at_tick=9)
     snapshot_before = state.model_dump()
     agent = RobotAgent(state)
-    snap = WorldSnapshot(sim_tick=9)
+    snap = _make_world_snapshot(sim_tick=9, robots=(state,))
     inbox = (_make_delivered_message(recipient_id="robot-det", sent_tick=8, deliver_tick=9),)
 
     first = agent.decide(snap, inbox)
@@ -374,12 +412,19 @@ def test_determinism_and_no_side_effect_mutation() -> None:
 class _StubWorldAdapter:
     """Minimal Stage 1/2/4/5 adapter for testing RobotAgent inside SimulationEngine."""
 
-    def __init__(self) -> None:
+    def __init__(self, robot_states: tuple[RobotState, ...]) -> None:
+        self.robot_states = robot_states
+        self.warehouse_map = _make_world_map()
         self.applied_batches: list[tuple[int, tuple[ProposedAction, ...]]] = []
         self.queued_outbound: list[MessageEnvelope] = []
 
     def capture_world_state(self, tick: int) -> FrozenJsonField:
-        return {"sim_tick": tick, "mode": "agent_compat_test"}
+        runtime = RuntimeWorldSnapshot(
+            sim_tick=tick,
+            warehouse_map=self.warehouse_map,
+            robots=self.robot_states,
+        )
+        return runtime.to_json_state()
 
     def deliver_messages(
         self,
@@ -430,15 +475,14 @@ class _StubWorldAdapter:
 
 
 def test_simulation_engine_compatibility_with_multiple_independent_agents() -> None:
-    agents = [
-        RobotAgent(_make_robot_state("robot-3", x=3, y=0)),
-        RobotAgent(_make_robot_state("robot-1", x=0, y=0)),
-        RobotAgent(_make_robot_state("robot-2", x=1, y=2)),
-    ]
+    s3 = _make_robot_state("robot-3", x=3, y=0)
+    s1 = _make_robot_state("robot-1", x=0, y=0)
+    s2 = _make_robot_state("robot-2", x=1, y=2)
+    agents = [RobotAgent(s3), RobotAgent(s1), RobotAgent(s2)]
     for agent in agents:
         assert isinstance(agent, AgentCycleParticipant)
 
-    adapter = _StubWorldAdapter()
+    adapter = _StubWorldAdapter((s1, s2, s3))
     engine = SimulationEngine(
         world_provider=adapter,
         proposal_validator=adapter,
@@ -486,9 +530,11 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             self,
             *,
             local_state: RobotState,
+            perception: LocalPerception,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
+            _ = perception
             outbound: tuple[MessageEnvelope, ...] = ()
             if sim_tick == 0:
                 outbound = (
@@ -517,25 +563,29 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             self,
             *,
             local_state: RobotState,
+            perception: LocalPerception,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
             observed_inboxes.append((sim_tick, inbox))
             return DefaultWaitPolicy().select_decision(
                 local_state=local_state,
+                perception=perception,
                 sim_tick=sim_tick,
                 inbox=inbox,
             )
 
-    msg_adapter = _StubWorldAdapter()
+    p1 = _make_robot_state("robot-1", x=0, y=0)
+    p2 = _make_robot_state("robot-2", x=1, y=0)
+    msg_adapter = _StubWorldAdapter((p1, p2))
     msg_engine = SimulationEngine(
         world_provider=msg_adapter,
         proposal_validator=msg_adapter,
         state_applicator=msg_adapter,
         message_deliverer=msg_adapter,
         agents=[
-            RobotAgent(_make_robot_state("robot-1"), policy=_InboxObserverPolicy()),
-            RobotAgent(_make_robot_state("robot-2"), policy=_PingSenderPolicy()),
+            RobotAgent(p1, policy=_InboxObserverPolicy()),
+            RobotAgent(p2, policy=_PingSenderPolicy()),
         ],
     )
     msg_step0 = msg_engine.step()
@@ -553,17 +603,20 @@ def test_simulation_engine_compatibility_with_multiple_independent_agents() -> N
             self,
             *,
             local_state: RobotState,
+            perception: LocalPerception,
             sim_tick: int,
             inbox: tuple[DeliveredMessage, ...],
         ) -> AgentDecisionOutput:
-            _ = (local_state, sim_tick, inbox)
+            _ = (local_state, perception, sim_tick, inbox)
             raise ValueError("policy fault")
 
+    bad_state = _make_robot_state("robot-bad", x=0, y=0)
+    bad_adapter = _StubWorldAdapter((bad_state,))
     failing_engine = SimulationEngine(
-        world_provider=adapter,
-        proposal_validator=adapter,
-        state_applicator=adapter,
-        agents=[RobotAgent(_make_robot_state("robot-bad"), policy=_FailingPolicy())],
+        world_provider=bad_adapter,
+        proposal_validator=bad_adapter,
+        state_applicator=bad_adapter,
+        agents=[RobotAgent(bad_state, policy=_FailingPolicy())],
     )
     with pytest.raises(SimulationStepError) as exc_info:
         failing_engine.step()

@@ -1,7 +1,17 @@
-"""Robot-agent abstraction and local decision-policy contracts (Phase 3)."""
+"""Robot-agent abstraction, local perception, and decision-policy contracts (Phase 3)."""
 
 from __future__ import annotations
 
+from edgefleet.agents.perception import (
+    DEFAULT_PERCEPTION_RADIUS,
+    CellOccupancyStatus,
+    LocalPerception,
+    PerceivedCell,
+    PerceivedRobot,
+    PerceptionConfig,
+    PerceptionError,
+    build_local_perception,
+)
 from edgefleet.agents.robot import (
     AgentConfigurationError,
     AgentDecisionError,
@@ -12,10 +22,18 @@ from edgefleet.agents.robot import (
 )
 
 __all__ = [
+    "DEFAULT_PERCEPTION_RADIUS",
     "AgentConfigurationError",
     "AgentDecisionError",
     "AgentDecisionPolicy",
     "AgentError",
+    "CellOccupancyStatus",
     "DefaultWaitPolicy",
+    "LocalPerception",
+    "PerceivedCell",
+    "PerceivedRobot",
+    "PerceptionConfig",
+    "PerceptionError",
     "RobotAgent",
+    "build_local_perception",
 ]
