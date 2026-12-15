@@ -34,12 +34,16 @@ from edgefleet.domain.reservation import (
     normalize_edge,
 )
 from edgefleet.domain.robot import (
+    ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS,
     FootprintModel,
     RobotAvailability,
     RobotDefinition,
     RobotHealthStatus,
+    RobotLifecycleError,
     RobotState,
     SingleCellFootprint,
+    is_robot_availability_transition_allowed,
+    transition_robot_availability,
 )
 from edgefleet.domain.task import (
     ALLOWED_TASK_TRANSITIONS,
@@ -69,6 +73,7 @@ from edgefleet.domain.warehouse import (
 )
 
 __all__ = [
+    "ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS",
     "ALLOWED_TASK_TRANSITIONS",
     "CARDINAL_DIRECTIONS",
     "TERMINAL_TASK_STATUSES",
@@ -104,6 +109,7 @@ __all__ = [
     "RobotDefinition",
     "RobotHealthStatus",
     "RobotId",
+    "RobotLifecycleError",
     "RobotState",
     "ScenarioId",
     "SimulationEvent",
@@ -123,7 +129,9 @@ __all__ = [
     "VertexReservation",
     "WarehouseMap",
     "initialize_task_state",
+    "is_robot_availability_transition_allowed",
     "is_transition_allowed",
     "normalize_edge",
+    "transition_robot_availability",
     "transition_task_state",
 ]

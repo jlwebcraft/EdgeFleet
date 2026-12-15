@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from enum import StrEnum
-from typing import Literal, Protocol, runtime_checkable
+from types import MappingProxyType
+from typing import Final, Literal, Protocol, cast, runtime_checkable
 
-from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictInt,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
 
 from edgefleet.domain.geometry import GridCoord
 from edgefleet.domain.identifiers import _UNSET, FiniteFloat, RobotId, TaskId, _UnsetType
@@ -156,3 +166,186 @@ class RobotState(BaseModel):
             ),
         }
         return type(self).model_validate(payload)
+
+
+class RobotLifecycleError(ValueError):
+    """Raised when a robot availability/lifecycle transition violates domain rules."""
+
+
+_STRICT_NONNEG_INT_ADAPTER: Final[TypeAdapter[int]] = TypeAdapter(SimulationTick)
+
+ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS: Final[
+    Mapping[RobotAvailability, frozenset[RobotAvailability]]
+] = MappingProxyType(
+    {
+        RobotAvailability.IDLE: frozenset(
+            {
+                RobotAvailability.ASSIGNED,
+                RobotAvailability.CHARGING,
+                RobotAvailability.FAILED,
+                RobotAvailability.OFFLINE,
+            }
+        ),
+        RobotAvailability.ASSIGNED: frozenset(
+            {
+                RobotAvailability.NAVIGATING,
+                RobotAvailability.BLOCKED,
+                RobotAvailability.IDLE,
+                RobotAvailability.FAILED,
+                RobotAvailability.OFFLINE,
+            }
+        ),
+        RobotAvailability.NAVIGATING: frozenset(
+            {
+                RobotAvailability.BLOCKED,
+                RobotAvailability.IDLE,
+                RobotAvailability.ASSIGNED,
+                RobotAvailability.CHARGING,
+                RobotAvailability.FAILED,
+                RobotAvailability.OFFLINE,
+            }
+        ),
+        RobotAvailability.BLOCKED: frozenset(
+            {
+                RobotAvailability.NAVIGATING,
+                RobotAvailability.ASSIGNED,
+                RobotAvailability.IDLE,
+                RobotAvailability.CHARGING,
+                RobotAvailability.FAILED,
+                RobotAvailability.OFFLINE,
+            }
+        ),
+        RobotAvailability.CHARGING: frozenset(
+            {
+                RobotAvailability.IDLE,
+                RobotAvailability.ASSIGNED,
+                RobotAvailability.FAILED,
+                RobotAvailability.OFFLINE,
+            }
+        ),
+        RobotAvailability.FAILED: frozenset(
+            {
+                RobotAvailability.IDLE,
+                RobotAvailability.OFFLINE,
+            }
+        ),
+        RobotAvailability.OFFLINE: frozenset(
+            {
+                RobotAvailability.IDLE,
+            }
+        ),
+    }
+)
+
+
+def is_robot_availability_transition_allowed(
+    current_availability: RobotAvailability,
+    target_availability: RobotAvailability,
+) -> bool:
+    """Return ``True`` when ``current_availability -> target_availability`` is permitted."""
+    raw_current: object = cast(object, current_availability)
+    raw_target: object = cast(object, target_availability)
+    if not isinstance(raw_current, RobotAvailability) or not isinstance(
+        raw_target, RobotAvailability
+    ):
+        return False
+    return raw_target in ALLOWED_ROBOT_AVAILABILITY_TRANSITIONS.get(
+        raw_current,
+        frozenset(),
+    )
+
+
+def transition_robot_availability(
+    current: RobotState,
+    *,
+    target_availability: RobotAvailability,
+    at_tick: int,
+    current_task_id: TaskId | _UnsetType | None = _UNSET,
+    health: RobotHealthStatus | _UnsetType = _UNSET,
+) -> RobotState:
+    """Validate and apply an availability lifecycle transition without mutating ``current``.
+
+    Reconstructs ``current`` through Pydantic validation before checking the transition
+    graph, monotonic ``at_tick >= current.updated_at_tick``, and task-ownership release
+    semantics, then increments ``state_version`` by ``+1``.
+    """
+    raw_current: object = cast(object, current)
+    if not isinstance(raw_current, RobotState):
+        msg = f"current must be a RobotState instance, got {type(current).__name__}."
+        raise RobotLifecycleError(msg)
+
+    try:
+        validated_current = RobotState.model_validate(raw_current.model_dump())
+    except ValidationError as exc:
+        msg = f"Invalid RobotState supplied for lifecycle transition: {exc}"
+        raise RobotLifecycleError(msg) from exc
+
+    try:
+        validated_tick = _STRICT_NONNEG_INT_ADAPTER.validate_python(at_tick)
+    except ValidationError as exc:
+        msg = f"Invalid transition tick '{at_tick}': {exc}"
+        raise RobotLifecycleError(msg) from exc
+
+    raw_target: object = cast(object, target_availability)
+    if not isinstance(raw_target, RobotAvailability):
+        msg = (
+            f"target_availability must be a RobotAvailability enum member, got "
+            f"{target_availability!r}."
+        )
+        raise RobotLifecycleError(msg)
+    validated_target: RobotAvailability = raw_target
+
+    if validated_tick < validated_current.updated_at_tick:
+        msg = (
+            f"Robot '{validated_current.robot_id}' transition tick {validated_tick} "
+            f"cannot precede updated_at_tick={validated_current.updated_at_tick}."
+        )
+        raise RobotLifecycleError(msg)
+
+    if not is_robot_availability_transition_allowed(
+        validated_current.availability,
+        validated_target,
+    ):
+        msg = (
+            f"Robot '{validated_current.robot_id}' cannot transition availability from "
+            f"'{validated_current.availability.value}' to '{validated_target.value}'."
+        )
+        raise RobotLifecycleError(msg)
+
+    next_task_id: TaskId | None
+    if validated_target is RobotAvailability.IDLE:
+        if current_task_id is _UNSET:
+            if validated_current.current_task_id is not None:
+                msg = (
+                    f"Robot '{validated_current.robot_id}' cannot transition to 'idle' while "
+                    f"holding active task '{validated_current.current_task_id}'; pass "
+                    "current_task_id=None explicitly."
+                )
+                raise RobotLifecycleError(msg)
+            next_task_id = None
+        elif current_task_id is not None:
+            msg = (
+                f"Robot '{validated_current.robot_id}' transitioning to 'idle' cannot retain "
+                f"current_task_id='{current_task_id}'."
+            )
+            raise RobotLifecycleError(msg)
+        else:
+            next_task_id = None
+    elif isinstance(current_task_id, _UnsetType):
+        next_task_id = validated_current.current_task_id
+    else:
+        next_task_id = current_task_id
+
+    next_health = validated_current.health if isinstance(health, _UnsetType) else health
+
+    try:
+        return validated_current.with_updates(
+            health=next_health,
+            availability=validated_target,
+            current_task_id=next_task_id,
+            state_version=validated_current.state_version + 1,
+            updated_at_tick=validated_tick,
+        )
+    except ValidationError as exc:
+        msg = f"Robot '{validated_current.robot_id}' transition failed validation: {exc}"
+        raise RobotLifecycleError(msg) from exc
