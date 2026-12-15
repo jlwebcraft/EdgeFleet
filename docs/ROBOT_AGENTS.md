@@ -1,6 +1,6 @@
 # EdgeFleet Independent Robot-Agent Abstraction (`RobotAgent`)
 
-This document describes the Phase 3 **Roadmap item `3.1`** robot-agent abstraction implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
+This document describes the Phase 3 **Roadmap items `3.1`–`3.2`** robot-agent abstraction and local-perception integration implemented in [`src/edgefleet/agents/`](../src/edgefleet/agents/).
 
 ---
 
@@ -10,6 +10,7 @@ This document describes the Phase 3 **Roadmap item `3.1`** robot-agent abstracti
 
 - A unique [`RobotId`](../src/edgefleet/domain/identifiers.py) matching its local state.
 - Its own Pydantic-validated, immutable [`RobotState`](../src/edgefleet/domain/robot.py) copy.
+- A [`PerceptionConfig`](../src/edgefleet/agents/perception.py) governing how `RobotAgent.perceive(snapshot)` builds a local `LocalPerception` view (documented in [LOCAL_PERCEPTION.md](LOCAL_PERCEPTION.md)).
 - A local [`AgentDecisionPolicy`](../src/edgefleet/agents/robot.py) responsible for choosing one proposed action and zero or more outbound peer messages per logical simulation tick.
 
 `RobotAgent` maintains **no** references to sibling `RobotAgent` instances and holds **no** internal reference to `SimulationEngine` (`ADR-009`).
@@ -44,15 +45,17 @@ def select_decision(
     self,
     *,
     local_state: RobotState,
+    perception: LocalPerception,
     sim_tick: int,
     inbox: tuple[DeliveredMessage, ...],
 ) -> AgentDecisionOutput: ...
 ```
 
-When `RobotAgent.decide(snapshot, inbox)` runs, it extracts `snapshot.sim_tick` and forwards **only**:
+When `RobotAgent.decide(snapshot, inbox)` runs, it constructs a local [`LocalPerception`](LOCAL_PERCEPTION.md) from `snapshot`, extracts `snapshot.sim_tick`, and forwards **only**:
 1. Its own `local_state` (`RobotState`)
-2. The current logical `sim_tick` (`int`)
-3. Its own delivered `inbox` (`tuple[DeliveredMessage, ...]`)
+2. Its own immutable `perception` (`LocalPerception`)
+3. The current logical `sim_tick` (`int`)
+4. Its own delivered `inbox` (`tuple[DeliveredMessage, ...]`)
 
 Policies never receive the complete `WorldSnapshot` or references to sibling agent instances. Before returning to the engine, `RobotAgent` verifies that the policy output is a valid `AgentDecisionOutput`, matches `self.robot_id` and `sim_tick`, and emits only outbound `MessageEnvelope` instances whose `sender_id` and `sim_tick` match the agent and tick (`AgentDecisionError` is raised on mismatch, invalid type, or policy failure).
 
@@ -82,9 +85,9 @@ Consistent with [`ARCHITECTURE.md`](ARCHITECTURE.md) Section 2.A, [`ADR-001`](de
 
 ## 7. Scope Boundaries and Deferred Functionality
 
-Task `3.1` introduces only the foundational `RobotAgent` and `AgentDecisionPolicy` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
+Task `3.1` and Task `3.2` introduce only the foundational `RobotAgent`, `AgentDecisionPolicy`, and `LocalPerception` contracts. The following capabilities remain deliberately deferred to their dedicated milestones:
 
-- **Phase 3.2–3.7:** Local map/occupancy perception, local intent representation, versioned state snapshots / stale-message checks, lifecycle/availability transitions, central-planner-free autonomous cycles, and multi-agent isolation suites.
+- **Phase 3.3–3.7:** Local intent representation, versioned state snapshots / stale-message checks, lifecycle/availability transitions, central-planner-free autonomous cycles, and multi-agent isolation suites.
 - **Phase 4:** Grid graph, Dijkstra/A* path planning, and dynamic replanning.
 - **Phase 5:** Direct P2P transport, network fault simulation, and peer state/intent exchange.
 - **Phase 6:** Predictive collision avoidance, reservation tables, peer negotiation, and deadlock resolution.

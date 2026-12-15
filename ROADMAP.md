@@ -98,7 +98,7 @@ Use these as the intended stack. Where a choice is still open, record the decisi
 ## 3. Robot agents and local state
 
 - [x] 3.1 Implement an independent robot-agent abstraction with its own local state and decision cycle.
-- [ ] 3.2 Implement local perception of the robot's map/occupancy information and nearby robot/obstacle state.
+- [x] 3.2 Implement local perception of the robot's map/occupancy information and nearby robot/obstacle state.
 - [ ] 3.3 Implement local intent representation (goal, next action, planned route, priority, status, timestamp/version).
 - [ ] 3.4 Implement local state snapshots and state versioning so stale or out-of-order information can be detected.
 - [ ] 3.5 Implement robot lifecycle and availability transitions, including idle, assigned, navigating, blocked, charging, failed, and offline states as applicable.
